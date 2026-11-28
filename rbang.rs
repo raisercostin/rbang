@@ -1,0 +1,813 @@
+//! rbang: jbang for Rust. Run a Rust script whose Cargo dependencies are declared with
+//! jbang-style `//DEPS` directives. The script stays plain, valid Rust and is never modified:
+//! rbang derives a Cargo project whose `[[bin]] path` is the script itself.
+//!
+//! Directives follow https://www.jbang.dev/documentation/jbang/latest/script-directives.html:
+//! they start at column 0 with `//NAME`, take space-separated values and may repeat.
+//! Supported: //DEPS, //SOURCES, //FILES, //DESCRIPTION, //COMPILE_OPTIONS.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+
+const VERSION: &str = "0.1.0";
+
+const USAGE: &str = r#"rbang - jbang for Rust: run Rust scripts with dependencies declared in //DEPS comments
+
+Usage:
+  rbang [options] <script.rs> [args...]      Same as `rbang run`
+  rbang run [options] <script.rs> [args...]  Build if needed (cached), then run with args
+  rbang build [options] <script.rs>          Build only; print the binary path
+  rbang edit [options] <script.rs>           Create the cache Cargo project (IDE-openable) and print its dir
+  rbang export cargo -O <dir> [options] <script.rs>
+                                             Write a plain Cargo project: Cargo.toml + the files, unchanged
+  rbang init <script.rs>                     Create a new script from a template
+  rbang info tools [options] <script.rs>     Print script info (deps, sources, files, paths) as JSON
+  rbang cache clear                          Remove the cache
+  rbang --version | --help
+
+Options (as in jbang):
+  --deps <name:version,...>                  Extra dependencies (repeatable)
+  -s, --sources <file,...>                   Extra source files (repeatable)
+  --files <file,...>                         Extra files (repeatable)
+  --fresh                                    Force a rebuild
+  --verbose                                  Show cargo output
+  --quiet                                    Hide rbang's own messages
+
+Script directives (column 0, before code, space-separated, repeatable):
+  //DEPS anyhow:1 serde:1:derive             Crate dependencies as name:version[:features] (name alone = any
+                                             version; features comma-separated in jbang's classifier slot)
+  //SOURCES helper.rs util/mod.rs            Other source files of the script, relative to it; their
+                                             directives are read too. Declare them in Rust with `mod`.
+  //FILES config.toml templates/             Files the script needs; copied on export
+  //DESCRIPTION text                         Shown by info
+  //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
+
+Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang.
+
+Development:
+  --dev-autoupdate (--last)                  Rebuild rbang from rbang.rs when newer, then run
+  --dev-autoformat                           Format rbang.rs with rustfmt
+  --dev-test                                 Compile and run embedded tests
+"#;
+
+const TEMPLATE: &str = r#"//DESCRIPTION hello world
+//DEPS anyhow:1
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    println!("Hello {}", args.join(" "));
+    Ok(())
+}
+"#;
+
+/// Directives collected from one source file.
+#[derive(Debug, Default, PartialEq, Clone)]
+pub struct Directives {
+    pub deps: Vec<String>,
+    pub sources: Vec<String>,
+    pub files: Vec<String>,
+    pub description: Vec<String>,
+    pub compile_options: Vec<String>,
+}
+
+/// Read jbang-style directives: `//NAME values` at column 0 in the leading comment block.
+pub fn parse_directives(src: &str) -> Directives {
+    let mut d = Directives::default();
+    for line in src.lines() {
+        let t = line.trim_end();
+        if t.is_empty() || t.starts_with("#!") {
+            continue;
+        }
+        if !t.starts_with("//") {
+            break; // directives live in the first comment block, before any code
+        }
+        let Some((name, rest)) = t[2..].split_once(|c: char| c.is_whitespace()).or(Some((&t[2..], ""))) else { continue };
+        let values = rest.split_whitespace().map(str::to_string);
+        match name {
+            "DEPS" => d.deps.extend(values),
+            "SOURCES" => d.sources.extend(values),
+            "FILES" => d.files.extend(values),
+            "DESCRIPTION" => d.description.push(rest.trim().to_string()),
+            "COMPILE_OPTIONS" => d.compile_options.extend(values),
+            _ => {}
+        }
+    }
+    d
+}
+
+/// `name[:version[:features]]` -> Cargo dependency line. Features use jbang's classifier slot,
+/// comma-separated: `rusqlite:0.43:bundled`, `clap:4:derive,env`.
+pub fn dep_to_toml(coord: &str) -> Result<String, String> {
+    let mut parts = coord.split(':');
+    let name = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("*");
+    let features: Vec<&str> = parts.next().map(|f| f.split(',').filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    let valid = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid(name) || version.is_empty() || parts.next().is_some() || !features.iter().all(|f| valid(f) || f.contains('/')) {
+        return Err(format!("invalid dependency `{coord}`; expected name:version[:feature,...]"));
+    }
+    if features.is_empty() {
+        return Ok(format!("{name} = \"{version}\""));
+    }
+    let list = features.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
+    Ok(format!("{name} = {{ version = \"{version}\", features = [{list}] }}"))
+}
+
+/// Cargo package names: lowercase alphanumerics, `-` and `_`, starting with a letter.
+pub fn package_name(stem: &str) -> String {
+    let mut name: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        name.insert_str(0, "s_");
+    }
+    name
+}
+
+pub fn manifest(name: &str, deps: &[String], bin_path: &str) -> Result<String, String> {
+    let mut out = format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\n");
+    let mut seen = Vec::new();
+    for d in deps {
+        let line = dep_to_toml(d)?;
+        let key = line.split(' ').next().unwrap().to_string();
+        if !seen.contains(&key) {
+            seen.push(key);
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("\n[[bin]]\nname = \"{name}\"\npath = \"{}\"\n\n[workspace]\n", bin_path.replace('\\', "/")));
+    Ok(out)
+}
+
+/// FNV-1a 64-bit: stable across runs and Rust versions (std's hasher is not).
+pub fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+}
+
+fn cache_root() -> PathBuf {
+    if let Some(home) = env::var_os("RBANG_HOME") {
+        return PathBuf::from(home);
+    }
+    if cfg!(windows) {
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("rbang");
+        }
+    }
+    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
+    PathBuf::from(home).join(".cache").join("rbang")
+}
+
+fn exe_name(stem: &str) -> String {
+    format!("{stem}{}", if cfg!(windows) { ".exe" } else { "" })
+}
+
+fn plain_path(p: &Path) -> String {
+    let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    abs.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/")
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn json_list(v: &[String]) -> String {
+    format!("[{}]", v.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(","))
+}
+
+#[derive(Default)]
+struct Options {
+    deps: Vec<String>,
+    sources: Vec<String>,
+    files: Vec<String>,
+    fresh: bool,
+    verbose: bool,
+    quiet: bool,
+    output: Option<PathBuf>,
+}
+
+/// The script plus everything it pulls in through //SOURCES (recursively) and CLI options.
+struct Resolved {
+    script: PathBuf,
+    name: String,
+    directives: Directives,
+    /// Main script first, then sources; paths relative to the script directory as written.
+    sources: Vec<String>,
+    files: Vec<String>,
+    /// Concatenated content of all sources, for the rebuild stamp.
+    content: String,
+}
+
+fn resolve(script: &Path, opts: &Options) -> Result<Resolved, String> {
+    let base = script.parent().map(Path::to_path_buf).unwrap_or_default();
+    let main = fs::read_to_string(script).map_err(|e| format!("read {}: {e}", script.display()))?;
+    let mut all = parse_directives(&main);
+    let mut content = main;
+    all.deps.extend(opts.deps.iter().cloned());
+    all.files.extend(opts.files.iter().cloned());
+    let mut queue: Vec<String> = all.sources.drain(..).chain(opts.sources.iter().cloned()).collect();
+    let mut sources = Vec::new();
+    while let Some(rel) = queue.pop() {
+        if sources.contains(&rel) {
+            continue;
+        }
+        let text = fs::read_to_string(base.join(&rel)).map_err(|e| format!("//SOURCES {rel}: {e}"))?;
+        let d = parse_directives(&text);
+        all.deps.extend(d.deps);
+        all.files.extend(d.files);
+        all.compile_options.extend(d.compile_options);
+        queue.extend(d.sources);
+        content.push_str(&text);
+        sources.push(rel);
+    }
+    sources.sort();
+    let name = package_name(script.file_stem().and_then(|s| s.to_str()).unwrap_or("script"));
+    let files = all.files.clone();
+    Ok(Resolved { script: script.to_path_buf(), name, directives: all, sources, files, content })
+}
+
+struct RbangApp {
+    cache: PathBuf,
+}
+
+impl RbangApp {
+    fn project_dir(&self, r: &Resolved) -> PathBuf {
+        self.cache.join("projects").join(format!("{}-{:016x}", r.name, fnv1a(plain_path(&r.script).as_bytes())))
+    }
+
+    /// Cache project: Cargo.toml only; `[[bin]] path` is the real script, so `mod` files resolve
+    /// next to it and an IDE opening this project edits the original files.
+    fn edit(&self, r: &Resolved) -> Result<(PathBuf, String), String> {
+        let project = self.project_dir(r);
+        let manifest = manifest(&r.name, &r.directives.deps, &plain_path(&r.script))?;
+        fs::create_dir_all(&project).map_err(|e| format!("create {}: {e}", project.display()))?;
+        if fs::read_to_string(project.join("Cargo.toml")).ok().as_deref() != Some(manifest.as_str()) {
+            fs::write(project.join("Cargo.toml"), &manifest).map_err(|e| e.to_string())?;
+        }
+        Ok((project, manifest))
+    }
+
+    fn build(&self, r: &Resolved, opts: &Options) -> Result<PathBuf, String> {
+        let (project, manifest) = self.edit(r)?;
+        let binary = project.join("target").join("release").join(exe_name(&r.name));
+        let stamp_path = project.join("built.hash");
+        let flags = r.directives.compile_options.join(" ");
+        let stamp = format!("{:016x}", fnv1a(format!("{VERSION}\n{manifest}\n{flags}\n{}", r.content).as_bytes()));
+        if !opts.fresh && binary.is_file() && fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str()) {
+            return Ok(binary);
+        }
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "--release", "--manifest-path"]).arg(project.join("Cargo.toml"));
+        if !opts.verbose {
+            cmd.arg("--quiet");
+        }
+        if !flags.is_empty() {
+            cmd.env("RUSTFLAGS", &flags);
+        }
+        if !opts.quiet {
+            eprintln!("[rbang] Building {}", r.script.display());
+        }
+        let status = cmd.status().map_err(|e| format!("cannot run cargo: {e}"))?;
+        if !status.success() {
+            return Err(format!("cargo build failed ({status}); project: {}", project.display()));
+        }
+        fs::write(&stamp_path, stamp).map_err(|e| e.to_string())?;
+        Ok(binary)
+    }
+
+    /// `export cargo`: Cargo.toml next to unchanged copies of the script, its sources and files.
+    fn export(&self, r: &Resolved, dir: &Path) -> Result<PathBuf, String> {
+        let base = r.script.parent().map(Path::to_path_buf).unwrap_or_default();
+        let file = r.script.file_name().and_then(|s| s.to_str()).unwrap_or("main.rs").to_string();
+        let mut copy = vec![file.clone()];
+        copy.extend(r.sources.iter().cloned());
+        copy.extend(r.files.iter().cloned());
+        for rel in &copy {
+            copy_tree(&base.join(rel), &dir.join(rel))?;
+        }
+        let manifest = manifest(&r.name, &r.directives.deps, &file)?;
+        fs::write(dir.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
+        Ok(dir.to_path_buf())
+    }
+
+    fn info(&self, r: &Resolved) -> String {
+        let project = self.project_dir(r);
+        format!(
+            "{{\n  \"script\": {},\n  \"description\": {},\n  \"dependencies\": {},\n  \"sources\": {},\n  \"files\": {},\n  \"compile_options\": {},\n  \"project\": {},\n  \"binary\": {}\n}}",
+            json_str(&plain_path(&r.script)),
+            json_str(&r.directives.description.join(" ")),
+            json_list(&r.directives.deps),
+            json_list(&r.sources),
+            json_list(&r.files),
+            json_list(&r.directives.compile_options),
+            json_str(&project.to_string_lossy()),
+            json_str(&project.join("target/release").join(exe_name(&r.name)).to_string_lossy()),
+        )
+    }
+}
+
+/// Copy a file or a directory recursively; refuse to overwrite different content.
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    if src.is_dir() {
+        for e in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+            let e = e.map_err(|e| e.to_string())?;
+            copy_tree(&e.path(), &dst.join(e.file_name()))?;
+        }
+        return Ok(());
+    }
+    let data = fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if dst.exists() && fs::read(dst).ok().as_deref() != Some(data.as_slice()) {
+        return Err(format!("{} exists with different content; refusing to overwrite", dst.display()));
+    }
+    if let Some(p) = dst.parent() {
+        fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    fs::write(dst, data).map_err(|e| e.to_string())
+}
+
+fn dev_flags(args: &mut Vec<String>) -> io::Result<Option<i32>> {
+    let here = env::current_dir()?;
+    let source = here.join("rbang.rs");
+    let mut code = None;
+    if args.iter().any(|a| a == "--dev-autoformat") {
+        args.retain(|a| a != "--dev-autoformat");
+        let s = Command::new("rustfmt").args(["--edition", "2024"]).arg(&source).status()?;
+        code = Some(s.code().unwrap_or(1));
+    }
+    if args.iter().any(|a| a == "--dev-test") {
+        args.retain(|a| a != "--dev-test");
+        let test_exe = here.join(exe_name("rbang_test"));
+        let built = Command::new("rustc").args(["--edition", "2024", "--test"]).arg(&source).arg("-o").arg(&test_exe).status()?;
+        if !built.success() {
+            return Ok(Some(built.code().unwrap_or(1)));
+        }
+        let s = Command::new(&test_exe).status()?;
+        let _ = fs::remove_file(&test_exe);
+        code = Some(s.code().unwrap_or(1));
+    }
+    Ok(code)
+}
+
+/// Parse options up to the script path; returns (options, script, script args).
+fn parse_options(args: &[String]) -> Result<(Options, Option<PathBuf>, Vec<String>), String> {
+    let mut o = Options::default();
+    let mut i = 0;
+    let list = |v: &str| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    while i < args.len() {
+        let a = args[i].as_str();
+        let mut value = || -> Result<String, String> {
+            i += 1;
+            args.get(i).cloned().ok_or(format!("{a} needs a value"))
+        };
+        match a {
+            "--deps" => o.deps.extend(list(&value()?)),
+            "-s" | "--sources" => o.sources.extend(list(&value()?)),
+            "--files" => o.files.extend(list(&value()?)),
+            "-O" | "--output" => o.output = Some(PathBuf::from(value()?)),
+            "--fresh" => o.fresh = true,
+            "--verbose" => o.verbose = true,
+            "--quiet" => o.quiet = true,
+            s if s.starts_with('-') => return Err(format!("unknown option {s}; see rbang --help")),
+            _ => return Ok((o, Some(PathBuf::from(a)), args[i + 1..].to_vec())),
+        }
+        i += 1;
+    }
+    Ok((o, None, Vec::new()))
+}
+
+fn run() -> Result<i32, String> {
+    let mut args = env::args().skip(1).collect::<Vec<_>>();
+    if let Some(code) = dev_autoupdate::handle(&mut args, "rbang.rs", "rbang").map_err(|e| e.to_string())? {
+        return Ok(code);
+    }
+    let lead = args.iter().take_while(|a| a.starts_with("--dev-")).count();
+    let mut dev: Vec<String> = args.drain(..lead).collect();
+    if let Some(code) = dev_flags(&mut dev).map_err(|e| e.to_string())? {
+        if args.is_empty() {
+            return Ok(code);
+        }
+    }
+    if let Some(unknown) = dev.first() {
+        return Err(format!("unknown option {unknown}"));
+    }
+
+    let app = RbangApp { cache: cache_root() };
+    let first = args.first().map(String::as_str);
+    match first {
+        None => {
+            eprint!("{USAGE}");
+            return Ok(2);
+        }
+        Some("--version" | "-V") => {
+            println!("rbang {VERSION}");
+            return Ok(0);
+        }
+        Some("--help" | "-h") => {
+            print!("{USAGE}");
+            return Ok(0);
+        }
+        Some("cache") => {
+            if args.get(1).map(String::as_str) != Some("clear") {
+                return Err("usage: rbang cache clear".into());
+            }
+            let _ = fs::remove_dir_all(&app.cache);
+            println!("[rbang] Cache cleared: {}", app.cache.display());
+            return Ok(0);
+        }
+        Some("init") => {
+            let path = args.get(1).ok_or("usage: rbang init <script.rs>")?;
+            if Path::new(path).exists() {
+                return Err(format!("{path} already exists"));
+            }
+            fs::write(path, TEMPLATE).map_err(|e| e.to_string())?;
+            println!("[rbang] File initialized. You can now run it with 'rbang {path}'");
+            return Ok(0);
+        }
+        _ => {}
+    }
+
+    let (command, rest) = match first {
+        Some(c @ ("run" | "build" | "edit")) => (c.to_string(), &args[1..]),
+        Some("export") => {
+            if args.get(1).map(String::as_str) != Some("cargo") {
+                return Err("usage: rbang export cargo -O <dir> <script.rs>".into());
+            }
+            ("export".to_string(), &args[2..])
+        }
+        Some("info") => {
+            if args.get(1).map(String::as_str) != Some("tools") {
+                return Err("usage: rbang info tools <script.rs>".into());
+            }
+            ("info".to_string(), &args[2..])
+        }
+        _ => ("run".to_string(), &args[..]),
+    };
+    let (opts, script, script_args) = parse_options(rest)?;
+    let script = script.ok_or("missing <script.rs>")?;
+    let r = resolve(&script, &opts)?;
+    match command.as_str() {
+        "build" => {
+            println!("{}", app.build(&r, &opts)?.display());
+            Ok(0)
+        }
+        "edit" => {
+            println!("{}", app.edit(&r)?.0.display());
+            Ok(0)
+        }
+        "export" => {
+            let dir = opts.output.clone().ok_or("export cargo needs -O <dir>")?;
+            println!("[rbang] Exported to {}", app.export(&r, &dir)?.display());
+            Ok(0)
+        }
+        "info" => {
+            println!("{}", app.info(&r));
+            Ok(0)
+        }
+        _ => {
+            let binary = app.build(&r, &opts)?;
+            let status = Command::new(&binary).args(&script_args).status().map_err(|e| format!("run {}: {e}", binary.display()))?;
+            Ok(status.code().unwrap_or(1))
+        }
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(code) => process::exit(code),
+        Err(e) => {
+            eprintln!("[rbang] {e}");
+            process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "#!/usr/bin/env rbang\n//DESCRIPTION demo script\n//DEPS anyhow:1 serde_json:1.0\n//DEPS regex\n//SOURCES helper.rs\n//FILES data.txt\n\nfn main() {}\n//DEPS ignored:9\n";
+
+    #[test]
+    fn parses_jbang_directives_in_leading_comment_block() {
+        let d = parse_directives(SAMPLE);
+        assert_eq!(d.deps, vec!["anyhow:1", "serde_json:1.0", "regex"]);
+        assert_eq!(d.sources, vec!["helper.rs"]);
+        assert_eq!(d.files, vec!["data.txt"]);
+        assert_eq!(d.description, vec!["demo script"]);
+    }
+
+    #[test]
+    fn directives_need_column_zero() {
+        assert!(parse_directives("  //DEPS a:1\nfn main(){}\n").deps.is_empty());
+        assert!(parse_directives("// DEPS a:1\n").deps.is_empty());
+    }
+
+    #[test]
+    fn dependency_coordinates() {
+        assert_eq!(dep_to_toml("anyhow:1").unwrap(), "anyhow = \"1\"");
+        assert_eq!(dep_to_toml("regex").unwrap(), "regex = \"*\"");
+        assert_eq!(dep_to_toml("rusqlite:0.43:bundled").unwrap(), "rusqlite = { version = \"0.43\", features = [\"bundled\"] }");
+        assert_eq!(dep_to_toml("clap:4:derive,env").unwrap(), "clap = { version = \"4\", features = [\"derive\", \"env\"] }");
+        assert!(dep_to_toml("a:1:x:y").is_err());
+        assert!(dep_to_toml("bad name:1").is_err());
+    }
+
+    #[test]
+    fn manifest_points_bin_at_script_and_dedups() {
+        let m = manifest("demo", &["anyhow:1".into(), "anyhow:1".into(), "regex".into()], r"D:\x\demo.rs").unwrap();
+        assert_eq!(m.matches("anyhow").count(), 1);
+        assert!(m.contains("[dependencies]\nanyhow = \"1\"\nregex = \"*\"\n"));
+        assert!(m.contains("[[bin]]\nname = \"demo\"\npath = \"D:/x/demo.rs\""));
+    }
+
+    #[test]
+    fn resolve_follows_sources_recursively_and_export_copies_unchanged() {
+        let base = env::temp_dir().join(format!("rbang-test-{}", process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("util")).unwrap();
+        fs::write(base.join("main.rs"), "//SOURCES util/a.rs\n//DEPS anyhow:1\nmod util { pub mod a; }\nfn main(){}\n").unwrap();
+        fs::write(base.join("util/a.rs"), "//SOURCES util/b.rs\n//DEPS regex:1\n//FILES data.txt\n").unwrap();
+        fs::write(base.join("util/b.rs"), "//DEPS anyhow:1\n").unwrap();
+        fs::write(base.join("data.txt"), "x").unwrap();
+        let opts = Options { deps: vec!["log:0.4".into()], ..Default::default() };
+        let r = resolve(&base.join("main.rs"), &opts).unwrap();
+        assert_eq!(r.sources, vec!["util/a.rs", "util/b.rs"]);
+        assert_eq!(r.directives.deps, vec!["anyhow:1", "log:0.4", "regex:1", "anyhow:1"]);
+        assert_eq!(r.files, vec!["data.txt"]);
+        let app = RbangApp { cache: base.join("cache") };
+        let out = app.export(&r, &base.join("out")).unwrap();
+        assert_eq!(fs::read_to_string(out.join("util/a.rs")).unwrap(), fs::read_to_string(base.join("util/a.rs")).unwrap());
+        assert!(out.join("data.txt").is_file());
+        let cargo = fs::read_to_string(out.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("path = \"main.rs\"") && cargo.contains("regex = \"1\"") && cargo.contains("log = \"0.4\""));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn options_stop_at_script() {
+        let a: Vec<String> = ["--deps", "a:1,b:2", "--fresh", "s.rs", "--fresh", "x"].iter().map(|s| s.to_string()).collect();
+        let (o, s, rest) = parse_options(&a).unwrap();
+        assert_eq!(o.deps, vec!["a:1", "b:2"]);
+        assert!(o.fresh);
+        assert_eq!(s, Some(PathBuf::from("s.rs")));
+        assert_eq!(rest, vec!["--fresh", "x"]);
+    }
+
+    #[test]
+    fn package_names_and_hash() {
+        assert_eq!(package_name("My Script.v2"), "my_script_v2");
+        assert_eq!(package_name("2fast"), "s_2fast");
+        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+    }
+}
+
+mod dev_autoupdate {
+    use std::env;
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::process::{self, Command, ExitStatus};
+    use std::thread;
+    use std::time::Duration;
+
+fn executable_name(binary_stem: &str) -> String {
+    format!("{binary_stem}{}", if cfg!(windows) { ".exe" } else { "" })
+}
+
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    let before = args.len();
+    args.retain(|arg| arg != flag);
+    args.len() != before
+}
+
+fn take_option(args: &mut Vec<String>, flag: &str) -> io::Result<Option<String>> {
+    let Some(index) = args.iter().position(|arg| arg == flag) else {
+        return Ok(None);
+    };
+    if index + 1 >= args.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{flag} requires a value"),
+        ));
+    }
+    args.remove(index);
+    Ok(Some(args.remove(index)))
+}
+
+fn remove_with_retry(path: &Path) -> io::Result<()> {
+    for attempt in 0..50 {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt == 49 => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    unreachable!()
+}
+
+fn copy_with_retry(source: &Path, target: &Path) -> io::Result<()> {
+    for attempt in 0..50 {
+        match fs::copy(source, target) {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt == 49 => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    unreachable!()
+}
+
+fn source_and_target(
+    exe: &Path,
+    project: &Path,
+    source_file: &str,
+    binary_stem: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let project_source = project.join(source_file);
+    let project_target = project.join(executable_name(binary_stem));
+
+    // An installed executable follows the selected project's source.
+    if exe != project_target && project_source.is_file() {
+        return Some((project_source, project_target));
+    }
+
+    // A local executable follows source adjacent to itself.
+    let adjacent_source = exe.with_file_name(source_file);
+    adjacent_source
+        .is_file()
+        .then_some((adjacent_source, exe.to_path_buf()))
+}
+
+fn maybe_dev_autoupdate(
+    args: &mut Vec<String>,
+    source_file: &str,
+    binary_stem: &str,
+) -> io::Result<Option<ExitStatus>> {
+    let autoupdate = take_flag(args, "--dev-autoupdate");
+    let last = take_flag(args, "--last");
+    if !autoupdate && !last {
+        return Ok(None);
+    }
+
+    let exe = env::current_exe()?;
+    let project = env::current_dir()?;
+    let Some((source, target)) = source_and_target(&exe, &project, source_file, binary_stem) else {
+        return Ok(None);
+    };
+    if source == target {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to compile over the source file",
+        ));
+    }
+
+    let stale = !target.exists()
+        || fs::metadata(&source)?.modified()? > fs::metadata(&target)?.modified()?;
+    if !stale && target == exe {
+        return Ok(None);
+    }
+
+    let staged = target.with_file_name(format!(
+        "{binary_stem}.next.{}{}",
+        process::id(),
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
+    if stale {
+        let compiled = Command::new("rustc")
+            .args(["--edition", "2024", "-O"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&staged)
+            .status()?;
+        if !compiled.success() {
+            remove_with_retry(&staged)?;
+            return Err(io::Error::other(format!(
+                "rustc failed with status {compiled}"
+            )));
+        }
+    }
+
+    if stale && target != exe {
+        copy_with_retry(&staged, &target)?;
+        remove_with_retry(&staged)?;
+    }
+    let command = if stale && target == exe {
+        &staged
+    } else {
+        &target
+    };
+    let status = Command::new(command).args(&*args).status()?;
+
+    // The staged process performs replacement only after the requested command exits.
+    if stale && target == exe {
+        Command::new(&staged)
+            .arg("--savepoint")
+            .arg(&target)
+            .spawn()?;
+    }
+    Ok(Some(status))
+}
+
+fn savepoint(target: PathBuf) -> io::Result<()> {
+    let staged = env::current_exe()?;
+    copy_with_retry(&staged, &target)?;
+    Command::new(&target)
+        .arg("--cleanup")
+        .arg(&staged)
+        .arg("--replacement-complete")
+        .spawn()?;
+    Ok(())
+}
+
+pub fn handle(
+    args: &mut Vec<String>,
+    source_file: &str,
+    binary_stem: &str,
+) -> io::Result<Option<i32>> {
+    if let Some(target) = take_option(args, "--savepoint")? {
+        savepoint(PathBuf::from(target))?;
+        return Ok(Some(0));
+    }
+    if let Some(staged) = take_option(args, "--cleanup")? {
+        remove_with_retry(Path::new(&staged))?;
+    }
+    if take_flag(args, "--replacement-complete") {
+        return Ok(Some(0));
+    }
+    if let Some(status) = maybe_dev_autoupdate(args, source_file, binary_stem)? {
+        return Ok(Some(status.code().unwrap_or(1)));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        env::temp_dir().join(format!(
+            "dev-autoupdate-{name}-{}-{}",
+            process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn consumes_all_update_aliases() {
+        let mut args = ["--last", "list", "--dev-autoupdate", "--last"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert!(take_flag(&mut args, "--dev-autoupdate"));
+        assert!(take_flag(&mut args, "--last"));
+        assert_eq!(args, ["list"]);
+    }
+
+    #[test]
+    fn installed_binary_prefers_project_source() -> io::Result<()> {
+        let root = root("project-source");
+        let project = root.join("project");
+        let installed = root.join("installed").join(executable_name("tool"));
+        fs::create_dir_all(installed.parent().unwrap())?;
+        fs::create_dir_all(&project)?;
+        fs::write(installed.with_file_name("tool.rs"), "packaged")?;
+        fs::write(project.join("tool.rs"), "project")?;
+        assert_eq!(
+            source_and_target(&installed, &project, "tool.rs", "tool"),
+            Some((project.join("tool.rs"), project.join(executable_name("tool"))))
+        );
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn local_binary_uses_adjacent_source() -> io::Result<()> {
+        let root = root("adjacent-source");
+        fs::create_dir_all(&root)?;
+        let executable = root.join(executable_name("tool"));
+        fs::write(root.join("tool.rs"), "source")?;
+        assert_eq!(
+            source_and_target(&executable, &root, "tool.rs", "tool"),
+            Some((root.join("tool.rs"), executable))
+        );
+        fs::remove_dir_all(root)
+    }
+}
+}

@@ -1,0 +1,67 @@
+# Acts
+
+- [x] `act01` rbang: run Rust scripts with embedded cargo manifest #status/closed
+  - [x] `act06` Align rbang directives and CLI with jbang reference #status/closed
+  - [x] `act05` Verify with example script using a crate dependency #status/closed
+  - [x] `act04` Self-build rbang.rs with dev_autoupdate dev-test dev-autoformat #status/closed
+  - [x] `act03` Build script in cached cargo project keyed by content hash and run it #status/closed
+  - [x] `act02` Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest #status/closed
+
+## Authors
+- actor01 Local/User #actor/actor01
+
+## Events
+
+### act01
+- 2026-11-28T20:12:23+02 #actor/actor01 created title="rbang: run Rust scripts with embedded cargo manifest"
+- 2026-11-28T20:14:15+02 #actor/actor01 closed reason="rbang works: rbang <script.rs> args"
+
+### act02
+- 2026-11-28T20:12:23+02 #actor/actor01 created title="Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest"
+- 2026-11-28T20:12:23+02 #actor/actor01 moved parent="act01"
+- 2026-11-28T20:14:14+02 #actor/actor01 closed reason="parse_script handles ---cargo frontmatter (line-preserving) and //DEPS; manifest() merges into one [dependencies]; tests pass"
+
+### act03
+- 2026-11-28T20:12:23+02 #actor/actor01 created title="Build script in cached cargo project keyed by content hash and run it"
+- 2026-11-28T20:12:23+02 #actor/actor01 moved parent="act01"
+- 2026-11-28T20:14:15+02 #actor/actor01 closed reason="Cache project per script path, fnv1a content stamp; first run 11s, cached 0.12s; exit code propagated"
+
+### act04
+- 2026-11-28T20:12:23+02 #actor/actor01 created title="Self-build rbang.rs with dev_autoupdate dev-test dev-autoformat"
+- 2026-11-28T20:12:23+02 #actor/actor01 moved parent="act01"
+- 2026-11-28T20:14:15+02 #actor/actor01 closed reason="rbang.rs std-only, rustc-built, canonical dev_autoupdate verbatim, --dev-test 9 passed, --dev-autoformat"
+
+### act05
+- 2026-11-28T20:12:24+02 #actor/actor01 created title="Verify with example script using a crate dependency"
+- 2026-11-28T20:12:24+02 #actor/actor01 moved parent="act01"
+- 2026-11-28T20:14:15+02 #actor/actor01 closed reason="examples/hello.rs with anyhow+serde_json runs with args, also after --dev-autoupdate rebuild"
+
+### act06
+- 2026-11-28T20:52:51+02 #actor/actor01 created title="Align rbang directives and CLI with jbang reference"
+- 2026-11-28T20:52:51+02 #actor/actor01 moved parent="act01"
+- 2026-11-28T20:52:52+02 #actor/actor01 closed reason="Comment-only //DEPS name:version, //SOURCES (recursive), //FILES, //DESCRIPTION, //COMPILE_OPTIONS; CLI run/build/edit/export cargo/init/info tools/cache clear + --deps/--sources/--files/--fresh/--verbose/--quiet; script used verbatim as [[bin]] path; 10 tests pass; export builds with plain cargo"
+
+## Graph
+
+| Relation | From | To |
+| --- | --- | --- |
+| `contains` | `act01` | `act02` |
+| `contains` | `act01` | `act03` |
+| `contains` | `act01` | `act04` |
+| `contains` | `act01` | `act05` |
+| `contains` | `act01` | `act06` |
+
+```mermaid
+flowchart LR
+  act01["act01 rbang: run Rust scripts with embedded cargo manifest"]
+  act02["act02 Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest"]
+  act03["act03 Build script in cached cargo project keyed by content hash and run it"]
+  act04["act04 Self-build rbang.rs with dev_autoupdate dev-test dev-autoformat"]
+  act05["act05 Verify with example script using a crate dependency"]
+  act06["act06 Align rbang directives and CLI with jbang reference"]
+  act01 -->|contains| act02
+  act01 -->|contains| act03
+  act01 -->|contains| act04
+  act01 -->|contains| act05
+  act01 -->|contains| act06
+```
