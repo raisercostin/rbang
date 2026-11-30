@@ -11,6 +11,7 @@
 - [x] `act09` --version shows the full build version for every way of building #status/closed
 - [x] `act10` UTC version times, mtime for uncommitted edits, builder id after + #status/closed
 - [x] `act11` --about with version parts, commit details, builder, build user and OS, paths #status/closed
+- [x] `act12` Version and rebuild cover all inputs; --about shows last commit that changed an input #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -65,6 +66,10 @@
 ### act11
 - 2026-11-30T20:01:08+02 #actor/actor01 created title="--about with version parts, commit details, builder, build user and OS, paths"
 - 2026-11-30T20:01:09+02 #actor/actor01 closed reason="rbang --about (also --version --about): version, code time, commit repo/count/branch/id/time/author/subject/body, built by/at/on/by user, source hash, source, binary, cache; builders pass SCRIPT_* variables; scoopix build shows the same"
+
+### act12
+- 2026-11-30T20:04:24+02 #actor/actor01 created title="Version and rebuild cover all inputs; --about shows last commit that changed an input"
+- 2026-11-30T20:04:24+02 #actor/actor01 closed reason="input_files = script + //SOURCES + //FILES (folders expanded); hash over all (single file = plain sha256, matches scoopix); dirty check and newest mtime over all; stamp uses all input mtimes so a //FILES edit rebuilds; SCRIPT_INPUTS_COMMIT shown as commit last change; tested in a temp repo"
 
 ## Graph
 
