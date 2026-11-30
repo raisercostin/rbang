@@ -1294,7 +1294,7 @@ mod dev_autoupdate {
         ));
         if stale {
             let compiled = Command::new("rustc")
-                .args(["--edition", "2024", "-O"])
+                .args(["--edition", "2024", "-O", "-C", "strip=debuginfo"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&staged)
