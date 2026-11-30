@@ -19,6 +19,7 @@
   - [x] `act15` info tools reports inputs (script, //SOURCES, //FILES expanded) #status/closed
   - [x] `act14` info tools reports version (script version without +builder) #status/closed
 - [x] `act19` Readme covers export exe, --about, version scheme, SCRIPT_* values, scoopix install #status/closed
+- [x] `act20` Readme: build rbang yourself (curl + rustc, or git clone) #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -110,6 +111,10 @@
 ### act19
 - 2026-11-30T20:32:19+02 #actor/actor01 created title="Readme covers export exe, --about, version scheme, SCRIPT_* values, scoopix install"
 - 2026-11-30T20:32:19+02 #actor/actor01 closed reason="readme: commands (export exe, info tools fields, --version, --about), MSYS paths, Versions and --about section, Install with scoopix, limitations (no rbang test: cargo test via rbang edit, verified; no URL scripts)"
+
+### act20
+- 2026-11-30T20:34:18+02 #actor/actor01 created title="Readme: build rbang yourself (curl + rustc, or git clone)"
+- 2026-11-30T20:34:18+02 #actor/actor01 closed reason="Both paths verified: curl raw rbang.rs + rustc gives rbang 0.1.0, then rbang build rbang.rs gives 0.1.0-<mtime>.h<hash>+rbang; git clone + rustc + rbang build gives 0.1.0-20261130T183220.24.main.g62fe054.h993cb46c0545+rbang"
 
 ## Graph
 
