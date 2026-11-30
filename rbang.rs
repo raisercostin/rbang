@@ -45,6 +45,10 @@ Script directives (column 0, before code, space-separated, repeatable):
   //DESCRIPTION text                         Shown by info
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
 
+Version: the build sets SCRIPT_VERSION, read it with option_env!("SCRIPT_VERSION"). Same scheme as
+scoopix: <VERSION>-<commit date>.<commit count>.<branch>.g<commit>.h<sha256 of the script, 12 hex>,
+or <VERSION>-<UTC mtime>.h<hash> outside git; VERSION is the script's `const VERSION: &str = "..."`.
+
 Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang.
 
 Development:
@@ -142,6 +146,158 @@ pub fn manifest(name: &str, deps: &[String], bin_path: &str) -> Result<String, S
     }
     out.push_str(&format!("\n[[bin]]\nname = \"{name}\"\npath = \"{}\"\n\n[workspace]\n", bin_path.replace('\\', "/")));
     Ok(out)
+}
+
+// ---------- script version (same scheme as scoopix) ----------
+
+/// SHA-256 (FIPS 180-4), std only: the source hash of the version, as scoopix computes it.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    for block in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+/// `const VERSION: &str = "x";` of the script (scoopix's srcVersionDetector), else 0.0.0.
+fn declared_version(source: &str) -> String {
+    source
+        .lines()
+        .find_map(|l| l.trim_start_matches("pub ").strip_prefix("const VERSION: &str = \"").and_then(|r| r.split('"').next()))
+        .filter(|v| !v.is_empty())
+        .unwrap_or("0.0.0")
+        .to_string()
+}
+
+/// The `.git` directory of the repository holding `dir`, if any (worktree `.git` files: None).
+fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let mut d = Some(dir);
+    while let Some(x) = d {
+        let g = x.join(".git");
+        if g.is_dir() {
+            return Some(g);
+        }
+        if g.exists() {
+            return None;
+        }
+        d = x.parent();
+    }
+    None
+}
+
+/// Cheap identity of the checked-out commit, read from .git without running git: changes when HEAD
+/// moves (commit, checkout), so a cached binary is rebuilt with the new version.
+fn head_key(dir: &Path) -> String {
+    let Some(g) = git_dir(dir) else { return String::new() };
+    let head = fs::read_to_string(g.join("HEAD")).unwrap_or_default();
+    let commit = match head.trim().strip_prefix("ref: ") {
+        Some(r) => fs::read_to_string(g.join(r)).ok().or_else(|| {
+            fs::read_to_string(g.join("packed-refs")).ok().and_then(|p| p.lines().find(|l| l.ends_with(&format!(" {r}"))).map(|l| l[..l.find(' ').unwrap_or(0)].to_string()))
+        }),
+        None => Some(head.clone()),
+    };
+    format!("{}|{}", head.trim(), commit.unwrap_or_default().trim())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// scoopix's safeVersionPart: runs of other characters become '-', no leading/trailing '-'.
+fn safe_version_part(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || "_.-".contains(c) {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let t = out.trim_matches('-');
+    if t.is_empty() { "unknown".into() } else { t.to_string() }
+}
+
+/// UTC `YYYYMMDDTHHMMSS` (scoopix's compactUtcDateTime).
+fn compact_utc(t: std::time::SystemTime) -> String {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// The script's full version, as scoopix would install it:
+/// `<VERSION>-<commit date>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
+/// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`.
+fn script_version(script: &Path) -> String {
+    let bytes = fs::read(script).unwrap_or_default();
+    let formal = declared_version(&String::from_utf8_lossy(&bytes));
+    let hash = &sha256_hex(&bytes)[..12];
+    let dir = script.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let info = (|| {
+        git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+        let short = git(dir, &["rev-parse", "--short=7", "HEAD"])?;
+        let count = git(dir, &["rev-list", "--count", "HEAD"])?;
+        let date = git(dir, &["show", "-s", "--format=%cd", "--date=format:%Y%m%d", "HEAD"])?;
+        let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".into());
+        Some(format!("{date}.{count}.{}.g{short}", safe_version_part(&branch)))
+    })();
+    match info {
+        Some(g) => format!("{formal}-{g}.h{hash}"),
+        None => {
+            let mtime = fs::metadata(script).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::now());
+            format!("{formal}-{}.h{hash}", compact_utc(mtime))
+        }
+    }
 }
 
 /// FNV-1a 64-bit: stable across runs and Rust versions (std's hasher is not).
@@ -267,7 +423,11 @@ impl RbangApp {
         let binary = project.join("target").join("release").join(exe_name(&r.name));
         let stamp_path = project.join("built.hash");
         let flags = r.directives.compile_options.join(" ");
-        let stamp = format!("{:016x}", fnv1a(format!("{VERSION}\n{manifest}\n{flags}\n{}", r.content).as_bytes()));
+        // The commit (read from .git, no git process) and the mtime are in the stamp: the version
+        // compiled into the binary changes with them.
+        let dir = r.script.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mtime = fs::metadata(&r.script).and_then(|m| m.modified()).map(compact_utc).unwrap_or_default();
+        let stamp = format!("{:016x}", fnv1a(format!("{VERSION}\n{manifest}\n{flags}\n{}\n{mtime}\n{}", head_key(dir), r.content).as_bytes()));
         if !opts.fresh && binary.is_file() && fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str()) {
             return Ok(binary);
         }
@@ -279,6 +439,7 @@ impl RbangApp {
         if !flags.is_empty() {
             cmd.env("RUSTFLAGS", &flags);
         }
+        cmd.env("SCRIPT_VERSION", script_version(&r.script));
         if !opts.quiet {
             eprintln!("[rbang] Building {}", r.script.display());
         }
@@ -501,6 +662,21 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "#!/usr/bin/env rbang\n//DESCRIPTION demo script\n//DEPS anyhow:1 serde_json:1.0\n//DEPS regex\n//SOURCES helper.rs\n//FILES data.txt\n\nfn main() {}\n//DEPS ignored:9\n";
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(&vec![b'a'; 1000]), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    #[test]
+    fn version_parts_follow_scoopix() {
+        assert_eq!(declared_version("//x\nconst VERSION: &str = \"1.2.3\";\n"), "1.2.3");
+        assert_eq!(declared_version("fn main(){}"), "0.0.0");
+        assert_eq!(safe_version_part("feature/x y"), "feature-x-y");
+        assert_eq!(compact_utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)), "20231114T221320");
+    }
 
     #[test]
     fn parses_jbang_directives_in_leading_comment_block() {
