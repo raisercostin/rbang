@@ -14,8 +14,9 @@ use std::process::{self, Command};
 
 const VERSION: &str = "0.1.0";
 
-/// Full version shown by --version. rbang and --dev-autoupdate builds pass SCRIPT_VERSION; scoopix
-/// writes the full version into `VERSION` itself, so both print the same string.
+/// Full version shown by --version, from SCRIPT_VERSION: the same version for the same source, plus the
+/// builder as SemVer build metadata (`+rbang`, `+rustc` for --dev-autoupdate, `+scoopix`). A plain
+/// `rustc rbang.rs` has no SCRIPT_VERSION and shows `VERSION` alone.
 fn full_version() -> &'static str {
     option_env!("SCRIPT_VERSION").unwrap_or(VERSION)
 }
@@ -52,10 +53,11 @@ Script directives (column 0, before code, space-separated, repeatable):
   //DESCRIPTION text                         Shown by info
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
 
-Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Scoopix's scheme
-plus the commit time: <VERSION>-<commit date>T<HHmmss>.<commit count>.<branch>.g<commit>.h<sha256 of
-the script, 12 hex>, or <VERSION>-<UTC mtime>.h<hash> outside git. VERSION is the script's
-`const VERSION: &str = "..."`.
+Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Same scheme as
+scoopix: <VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<sha256 of the script,
+12 hex>+rbang, or <VERSION>-<UTC mtime>.h<hash>+rbang outside git. The time is the commit's, or the
+file's mtime when it has uncommitted edits, so a later time means newer code. The part after '+'
+names the builder (rbang, rustc, scoopix). VERSION is the script's `const VERSION: &str = "..."`.
 
 Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang. Cargo's target/ stays there;
 only the finished exe from `rbang build` sits next to the script (hardlink, or a copy across drives).
@@ -373,8 +375,9 @@ fn compact_utc(t: std::time::SystemTime) -> String {
 }
 
 /// The script's full version, as scoopix would install it:
-/// `<VERSION>-<commit date>T<HHmmss>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
-/// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`.
+/// `<VERSION>-<UTC time>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
+/// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`. The time is the
+/// commit's, or the file's mtime when the script has uncommitted edits, so a later time is newer code.
 fn script_version(script: &Path) -> String {
     let bytes = fs::read(script).unwrap_or_default();
     let formal = declared_version(&String::from_utf8_lossy(&bytes));
@@ -387,16 +390,17 @@ fn script_version(script: &Path) -> String {
         git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
         let short = git(dir, &["rev-parse", "--short=7", "HEAD"])?;
         let count = git(dir, &["rev-list", "--count", "HEAD"])?;
-        let date = git(
-            dir,
-            &[
-                "show",
-                "-s",
-                "--format=%cd",
-                "--date=format:%Y%m%dT%H%M%S",
-                "HEAD",
-            ],
-        )?;
+        let file = script.file_name()?.to_str()?;
+        let dirty =
+            git(dir, &["status", "--porcelain", "--", file]).map_or(false, |s| !s.is_empty());
+        let date = if dirty {
+            compact_utc(fs::metadata(script).and_then(|m| m.modified()).ok()?)
+        } else {
+            let secs: u64 = git(dir, &["show", "-s", "--format=%ct", "HEAD"])?
+                .parse()
+                .ok()?;
+            compact_utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        };
         let branch =
             git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".into());
         Some(format!(
@@ -666,7 +670,10 @@ impl RbangApp {
         if !flags.is_empty() {
             cmd.env("RUSTFLAGS", &flags);
         }
-        cmd.env("SCRIPT_VERSION", script_version(&r.script));
+        cmd.env(
+            "SCRIPT_VERSION",
+            format!("{}+rbang", script_version(&r.script)),
+        );
         if !opts.quiet {
             eprintln!("[rbang] Building {}", r.script.display());
         }
@@ -864,7 +871,12 @@ fn run() -> Result<i32, String> {
     {
         // The rustc that dev_autoupdate starts inherits this, so a self-build carries the same full
         // version as a `rbang build rbang.rs` or scoopix build. Set before any thread exists.
-        unsafe { env::set_var("SCRIPT_VERSION", script_version(Path::new("rbang.rs"))) };
+        unsafe {
+            env::set_var(
+                "SCRIPT_VERSION",
+                format!("{}+rustc", script_version(Path::new("rbang.rs"))),
+            )
+        };
     }
     if let Some(code) =
         dev_autoupdate::handle(&mut args, "rbang.rs", "rbang").map_err(|e| e.to_string())?
