@@ -18,6 +18,7 @@
   - [x] `act16` export exe -O <file>: one-shot untracked copy of the built binary #status/closed
   - [x] `act15` info tools reports inputs (script, //SOURCES, //FILES expanded) #status/closed
   - [x] `act14` info tools reports version (script version without +builder) #status/closed
+- [x] `act19` Readme covers export exe, --about, version scheme, SCRIPT_* values, scoopix install #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -105,6 +106,10 @@
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="Accept MSYS /d/... paths for scripts and -O on Windows"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
 - 2026-11-30T20:22:24+02 #actor/actor01 closed reason="native_path converts /d/... to D:/... on Windows when the path doesn't exist as written, for the script and -O; rbang info tools /d/.../ownurls.rs works"
+
+### act19
+- 2026-11-30T20:32:19+02 #actor/actor01 created title="Readme covers export exe, --about, version scheme, SCRIPT_* values, scoopix install"
+- 2026-11-30T20:32:19+02 #actor/actor01 closed reason="readme: commands (export exe, info tools fields, --version, --about), MSYS paths, Versions and --about section, Install with scoopix, limitations (no rbang test: cargo test via rbang edit, verified; no URL scripts)"
 
 ## Graph
 
