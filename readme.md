@@ -34,6 +34,7 @@ They start at column 0, sit in the leading comment block before any code, take s
 | `//FILES path ...` | Files or folders the script needs; copied on export |
 | `//DESCRIPTION text` | Shown by `info tools` |
 | `//COMPILE_OPTIONS ...` | Passed to rustc (`RUSTFLAGS`) |
+| `//RUST 1.85+` | Needs Rust 1.85 or newer: checked before building, and written as `rust-version`. `//RUST 1.85` or `//RUST nightly` builds with exactly that rustup toolchain |
 
 ## Commands
 
@@ -69,6 +70,7 @@ Every build compiles these values in; read them with `option_env!("NAME")`:
 | `SCRIPT_COMMIT_TIME`, `_AUTHOR`, `_SUBJECT`, `_BODY` | the HEAD commit |
 | `SCRIPT_INPUTS_COMMIT` | the last commit that changed an input |
 | `SCRIPT_BUILD_TIME`, `_OS`, `_USER` | when (UTC), on what, by whom (`user@host`) |
+| `SCRIPT_BUILD_RUSTC`, `_CARGO` | the `rustc --version` and `cargo --version` that built it |
 
 - `VERSION` is the script's `const VERSION: &str = "..."`.
 - The inputs are the script, its `//SOURCES` and its `//FILES`. The hash covers all of them; for a single-file script it is the file's sha256, as in scoopix. Changing any input rebuilds.
@@ -78,7 +80,7 @@ Every build compiles these values in; read them with `option_env!("NAME")`:
 
 ## Build rbang yourself
 
-rbang is one std-only file, so `rustc` alone builds it. Rust (rustc and cargo) is the only requirement; cargo is needed later for scripts with `//DEPS`.
+rbang is a single file with no dependencies, so it builds with one command. It needs Rust ([rustup](https://rustup.rs)); if Rust is missing, rbang says how to get it.
 
 ```bash
 curl -fsSLo rbang.rs https://raw.githubusercontent.com/raisercostin/rbang/main/rbang.rs

@@ -4,7 +4,7 @@
 //!
 //! Directives follow https://www.jbang.dev/documentation/jbang/latest/script-directives.html:
 //! they start at column 0 with `//NAME`, take space-separated values and may repeat.
-//! Supported: //DEPS, //SOURCES, //FILES, //DESCRIPTION, //COMPILE_OPTIONS.
+//! Supported: //DEPS, //SOURCES, //FILES, //DESCRIPTION, //COMPILE_OPTIONS, //RUST.
 
 use std::env;
 use std::fs;
@@ -57,6 +57,8 @@ Script directives (column 0, before code, space-separated, repeatable):
   //FILES config.toml templates/             Files the script needs; copied on export
   //DESCRIPTION text                         Shown by info
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
+  //RUST 1.85+                               Needs Rust 1.85 or newer (checked before building); //RUST 1.85
+                                             or //RUST nightly builds with exactly that rustup toolchain
 
 Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Same scheme as
 scoopix: <VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<hash>+rbang, or
@@ -98,6 +100,8 @@ pub struct Directives {
     pub files: Vec<String>,
     pub description: Vec<String>,
     pub compile_options: Vec<String>,
+    /// `//RUST 1.85+` (at least) or `//RUST 1.85` / `//RUST nightly` (exactly that toolchain).
+    pub rust: Option<String>,
 }
 
 /// Read jbang-style directives: `//NAME values` at column 0 in the leading comment block.
@@ -124,6 +128,7 @@ pub fn parse_directives(src: &str) -> Directives {
             "FILES" => d.files.extend(values),
             "DESCRIPTION" => d.description.push(rest.trim().to_string()),
             "COMPILE_OPTIONS" => d.compile_options.extend(values),
+            "RUST" => d.rust = rest.split_whitespace().next().map(str::to_string),
             _ => {}
         }
     }
@@ -183,6 +188,84 @@ pub fn package_name(stem: &str) -> String {
         name.insert_str(0, "s_");
     }
     name
+}
+
+/// What `//RUST` asks for.
+#[derive(Debug, PartialEq)]
+pub enum RustReq {
+    /// `1.85+`: this rustc or newer.
+    AtLeast(String),
+    /// `1.85`, `1.85.0`, `stable`, `nightly`: exactly this rustup toolchain.
+    Toolchain(String),
+}
+
+pub fn rust_req(spec: Option<&str>) -> Option<RustReq> {
+    let spec = spec?.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    Some(match spec.strip_suffix('+') {
+        Some(min) => RustReq::AtLeast(min.to_string()),
+        None => RustReq::Toolchain(spec.to_string()),
+    })
+}
+
+/// `1.85.0` > `1.85` is false, `1.96.0` >= `1.85` is true: numeric parts, missing ones count as 0.
+pub fn version_at_least(have: &str, min: &str) -> bool {
+    let parts = |v: &str| {
+        v.split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    let (h, m) = (parts(have), parts(min));
+    for i in 0..h.len().max(m.len()) {
+        let (a, b) = (
+            h.get(i).copied().unwrap_or(0),
+            m.get(i).copied().unwrap_or(0),
+        );
+        if a != b {
+            return a > b;
+        }
+    }
+    true
+}
+
+/// `rust-version = "<v>"` in [package] for a numeric `//RUST` (Cargo then reports a too-old rustc itself).
+pub fn with_rust_version(manifest: String, req: Option<&RustReq>) -> String {
+    let version = match req {
+        Some(RustReq::AtLeast(v)) | Some(RustReq::Toolchain(v))
+            if v.chars().all(|c| c.is_ascii_digit() || c == '.') =>
+        {
+            v
+        }
+        _ => return manifest,
+    };
+    manifest.replacen(
+        "edition = \"2024\"\n",
+        &format!("edition = \"2024\"\nrust-version = \"{version}\"\n"),
+        1,
+    )
+}
+
+/// The message when rustc or cargo can't be started.
+fn no_rust(tool: &str) -> String {
+    format!(
+        "{tool} not found: Rust isn't installed. Install it from https://rustup.rs (it brings rustc and cargo), then rerun."
+    )
+}
+
+/// `rustc --version` (or another tool) for the toolchain `//RUST` selects; empty when it can't run.
+fn tool_version(tool: &str, toolchain: Option<&str>) -> String {
+    let mut cmd = Command::new(tool);
+    cmd.arg("--version");
+    if let Some(t) = toolchain {
+        cmd.env("RUSTUP_TOOLCHAIN", t);
+    }
+    cmd.output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 pub fn manifest(name: &str, deps: &[String], bin_path: &str) -> Result<String, String> {
@@ -628,6 +711,20 @@ fn about(full: &str) -> String {
     for (label, value) in [
         ("built at", option_env!("SCRIPT_BUILD_TIME").map(iso_utc)),
         (
+            "built with",
+            Some(
+                [
+                    option_env!("SCRIPT_BUILD_RUSTC"),
+                    option_env!("SCRIPT_BUILD_CARGO"),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join("; "),
+            ),
+        ),
+        (
             "built on",
             option_env!("SCRIPT_BUILD_OS").map(str::to_string),
         ),
@@ -687,6 +784,16 @@ fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
     let script = r.script.as_path();
     // A tool building through rbang (scoopix) names itself; the tool line keeps that cargo did the work.
     let tool = (builder == "rbang").then(|| "cargo build --release, through rbang".to_string());
+    let toolchain = match rust_req(r.directives.rust.as_deref()) {
+        Some(RustReq::Toolchain(t)) => Some(t),
+        _ => None,
+    };
+    let rustc = tool_version("rustc", toolchain.as_deref());
+    let cargo = if tool.is_some() {
+        tool_version("cargo", toolchain.as_deref())
+    } else {
+        String::new()
+    };
     let builder = match env::var("RBANG_BUILDER") {
         Ok(name) if builder == "rbang" && !name.trim().is_empty() => safe_version_part(name.trim()),
         _ => builder.to_string(),
@@ -700,6 +807,8 @@ fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
         ("SCRIPT_VERSION", format!("{}+{builder}", script_version(r))),
         ("SCRIPT_SOURCE", plain_path(script)),
         ("SCRIPT_BUILD_TOOL", tool.unwrap_or_default()),
+        ("SCRIPT_BUILD_RUSTC", rustc),
+        ("SCRIPT_BUILD_CARGO", cargo),
     ];
     // The origin remote without credentials, else the repository folder.
     let repo = if in_git {
@@ -858,6 +967,9 @@ fn resolve(script: &Path, opts: &Options) -> Result<Resolved, String> {
         all.deps.extend(d.deps);
         all.files.extend(d.files);
         all.compile_options.extend(d.compile_options);
+        if all.rust.is_none() {
+            all.rust = d.rust;
+        }
         queue.extend(d.sources);
         content.push_str(&text);
         sources.push(rel);
@@ -897,7 +1009,10 @@ impl RbangApp {
     /// next to it and an IDE opening this project edits the original files.
     fn edit(&self, r: &Resolved) -> Result<(PathBuf, String), String> {
         let project = self.project_dir(r);
-        let manifest = manifest(&r.name, &r.directives.deps, &plain_path(&r.script))?;
+        let manifest = with_rust_version(
+            manifest(&r.name, &r.directives.deps, &plain_path(&r.script))?,
+            rust_req(r.directives.rust.as_deref()).as_ref(),
+        );
         fs::create_dir_all(&project).map_err(|e| format!("create {}: {e}", project.display()))?;
         if fs::read_to_string(project.join("Cargo.toml"))
             .ok()
@@ -996,7 +1111,11 @@ impl RbangApp {
                     head_key(dir),
                     r.content,
                     // The builder name is compiled in: a different RBANG_BUILDER is a different build.
-                    env::var("RBANG_BUILDER").unwrap_or_default()
+                    format!(
+                        "{}\n{}",
+                        env::var("RBANG_BUILDER").unwrap_or_default(),
+                        r.directives.rust.as_deref().unwrap_or("")
+                    )
                 )
                 .as_bytes()
             )
@@ -1010,6 +1129,30 @@ impl RbangApp {
         let mut cmd = Command::new("cargo");
         cmd.args(["build", "--release", "--manifest-path"])
             .arg(project.join("Cargo.toml"));
+        match rust_req(r.directives.rust.as_deref()) {
+            Some(RustReq::AtLeast(min)) => {
+                let have = tool_version("rustc", None);
+                if have.is_empty() {
+                    return Err(no_rust("rustc"));
+                }
+                let number = have.split_whitespace().nth(1).unwrap_or("0");
+                if !version_at_least(number, &min) {
+                    return Err(format!(
+                        "{} needs Rust {min} or newer (//RUST {min}+); this is {have}. Update with: rustup update",
+                        r.script.display()
+                    ));
+                }
+            }
+            Some(RustReq::Toolchain(t)) => {
+                if Command::new("rustup").arg("--version").output().is_err() {
+                    return Err(format!(
+                        "//RUST {t} builds with exactly that toolchain, which needs rustup (https://rustup.rs). For '{t} or newer' write //RUST {t}+"
+                    ));
+                }
+                cmd.env("RUSTUP_TOOLCHAIN", &t);
+            }
+            None => {}
+        }
         if !opts.verbose {
             cmd.arg("--quiet");
         }
@@ -1020,7 +1163,13 @@ impl RbangApp {
         if !opts.quiet {
             eprintln!("[rbang] Building {}", r.script.display());
         }
-        let status = cmd.status().map_err(|e| format!("cannot run cargo: {e}"))?;
+        let status = cmd.status().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                no_rust("cargo")
+            } else {
+                format!("cannot run cargo: {e}")
+            }
+        })?;
         if !status.success() {
             return Err(format!(
                 "cargo build failed ({status}); project: {}",
@@ -1046,7 +1195,10 @@ impl RbangApp {
         for rel in &copy {
             copy_tree(&base.join(rel), &dir.join(rel))?;
         }
-        let manifest = manifest(&r.name, &r.directives.deps, &file)?;
+        let manifest = with_rust_version(
+            manifest(&r.name, &r.directives.deps, &file)?,
+            rust_req(r.directives.rust.as_deref()).as_ref(),
+        );
         fs::write(dir.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
         Ok(dir.to_path_buf())
     }
@@ -1457,6 +1609,37 @@ mod tests {
         );
         assert!(dep_to_toml("a:1:x:y").is_err());
         assert!(dep_to_toml("bad name:1").is_err());
+    }
+
+    #[test]
+    fn rust_directive_selects_minimum_or_toolchain() {
+        assert_eq!(
+            parse_directives("//RUST 1.85+\nfn main(){}")
+                .rust
+                .as_deref(),
+            Some("1.85+")
+        );
+        assert_eq!(
+            rust_req(Some("1.85+")),
+            Some(RustReq::AtLeast("1.85".into()))
+        );
+        assert_eq!(
+            rust_req(Some("nightly")),
+            Some(RustReq::Toolchain("nightly".into()))
+        );
+        assert_eq!(rust_req(None), None);
+        assert!(version_at_least("1.96.0", "1.85"));
+        assert!(version_at_least("1.85.0", "1.85"));
+        assert!(!version_at_least("1.80.1", "1.85"));
+        let m = manifest("demo", &[], "demo.rs").unwrap();
+        assert!(
+            with_rust_version(m.clone(), Some(&RustReq::AtLeast("1.85".into())))
+                .contains("edition = \"2024\"\nrust-version = \"1.85\"\n")
+        );
+        assert_eq!(
+            with_rust_version(m.clone(), Some(&RustReq::Toolchain("nightly".into()))),
+            m
+        );
     }
 
     #[test]
