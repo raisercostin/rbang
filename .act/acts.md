@@ -12,12 +12,12 @@
 - [x] `act10` UTC version times, mtime for uncommitted edits, builder id after + #status/closed
 - [x] `act11` --about with version parts, commit details, builder, build user and OS, paths #status/closed
 - [x] `act12` Version and rebuild cover all inputs; --about shows last commit that changed an input #status/closed
-- [ ] `act13` Let scoopix install rbang scripts (prerequisites for scoopix act59/act61) #status/open
-  - [ ] `act18` Accept MSYS /d/... paths for scripts and -O on Windows #status/open
-  - [ ] `act17` RBANG_BUILDER env names the builder in SCRIPT_VERSION and --about #status/open
-  - [ ] `act16` export exe -O <file>: one-shot untracked copy of the built binary #status/open
-  - [ ] `act15` info tools reports inputs (script, //SOURCES, //FILES expanded) #status/open
-  - [ ] `act14` info tools reports version (script version without +builder) #status/open
+- [x] `act13` Let scoopix install rbang scripts (prerequisites for scoopix act59/act61) #status/closed
+  - [x] `act18` Accept MSYS /d/... paths for scripts and -O on Windows #status/closed
+  - [x] `act17` RBANG_BUILDER env names the builder in SCRIPT_VERSION and --about #status/closed
+  - [x] `act16` export exe -O <file>: one-shot untracked copy of the built binary #status/closed
+  - [x] `act15` info tools reports inputs (script, //SOURCES, //FILES expanded) #status/closed
+  - [x] `act14` info tools reports version (script version without +builder) #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -79,26 +79,32 @@
 
 ### act13
 - 2026-11-30T20:18:46+02 #actor/actor01 created title="Let scoopix install rbang scripts (prerequisites for scoopix act59/act61)"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="all five prerequisites done; scoopix act61 can call rbang info tools and RBANG_BUILDER=scoopix rbang export exe -O <apps>/<name>/<version>/bin/<name>.exe"
 
 ### act14
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="info tools reports version (script version without +builder)"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="info tools prints \"version\" = script_version (no +builder); ownurls: 0.1.0-20261130T164222.25.main.g0660e77.h50f3f99f98d5"
 
 ### act15
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="info tools reports inputs (script, //SOURCES, //FILES expanded)"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="info tools prints \"inputs\" = input_files: script, //SOURCES, //FILES with folders expanded"
 
 ### act16
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="export exe -O <file>: one-shot untracked copy of the built binary"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="rbang export exe -O <file> builds if needed and copies (not links), untracked; unit test proves a later rebuild leaves the copy alone; ownurls exported in 29 s with cached deps"
 
 ### act17
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="RBANG_BUILDER env names the builder in SCRIPT_VERSION and --about"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="RBANG_BUILDER replaces +rbang in SCRIPT_VERSION, is part of the build stamp, and --about shows '<builder> (cargo build --release, through rbang)'; ownurls --version ends in +scoopix"
 
 ### act18
 - 2026-11-30T20:18:51+02 #actor/actor01 created title="Accept MSYS /d/... paths for scripts and -O on Windows"
 - 2026-11-30T20:18:51+02 #actor/actor01 moved parent="act13"
+- 2026-11-30T20:22:24+02 #actor/actor01 closed reason="native_path converts /d/... to D:/... on Windows when the path doesn't exist as written, for the script and -O; rbang info tools /d/.../ownurls.rs works"
 
 ## Graph
 
