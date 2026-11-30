@@ -476,10 +476,10 @@ fn version_parts(full: &str) -> Vec<(&'static str, String)> {
         {
             fields.pop();
             if fields.len() >= 2 {
-                parts.push(("commits", fields[0].to_string()));
-                parts.push(("branch", fields[1..].join(".")));
+                parts.push(("commit count", fields[0].to_string()));
+                parts.push(("commit branch", fields[1..].join(".")));
             }
-            parts.push(("commit", g));
+            parts.push(("commit id", g));
         }
         parts.push((
             "source hash",
@@ -508,23 +508,23 @@ fn about(full: &str) -> String {
     if let Some(repo) = option_env!("SCRIPT_REPO").filter(|r| !r.is_empty()) {
         let at = rows
             .iter()
-            .position(|(l, _)| *l == "commits")
+            .position(|(l, _)| *l == "commit count")
             .unwrap_or(rows.len());
-        rows.insert(at, ("repo", repo.replace('\\', "/")));
+        rows.insert(at, ("commit repo", repo.replace('\\', "/")));
     }
     for (label, value) in [
         ("commit time", option_env!("SCRIPT_COMMIT_TIME")),
-        ("author", option_env!("SCRIPT_COMMIT_AUTHOR")),
-        ("subject", option_env!("SCRIPT_COMMIT_SUBJECT")),
+        ("commit author", option_env!("SCRIPT_COMMIT_AUTHOR")),
+        ("commit subject", option_env!("SCRIPT_COMMIT_SUBJECT")),
     ] {
         if let Some(value) = value.filter(|v| !v.is_empty()) {
             rows.push((label, value.to_string()));
         }
     }
     if let Some(body) = option_env!("SCRIPT_COMMIT_BODY").filter(|b| !b.trim().is_empty()) {
-        let indent = format!("\n{:17}", "");
+        let indent = format!("\n{:18}", "");
         rows.push((
-            "body",
+            "commit body",
             body.trim().lines().collect::<Vec<_>>().join(&indent),
         ));
     }
@@ -555,7 +555,7 @@ fn about(full: &str) -> String {
     rows.push(("binary", exe));
     rows.push(("cache", plain_path(&cache_root())));
     for (label, value) in rows {
-        out.push_str(&format!("  {label:<14} {value}\n"));
+        out.push_str(&format!("  {label:<15} {value}\n"));
     }
     out
 }
@@ -1456,9 +1456,9 @@ mod tests {
         };
         assert_eq!(get("version"), "0.1.0");
         assert!(get("code time").starts_with("2026-11-30T17:53:24Z"));
-        assert_eq!(get("commits"), "10");
-        assert_eq!(get("branch"), "main");
-        assert_eq!(get("commit"), "8e2a38c");
+        assert_eq!(get("commit count"), "10");
+        assert_eq!(get("commit branch"), "main");
+        assert_eq!(get("commit id"), "8e2a38c");
         assert!(get("source hash").starts_with("2447dbc96953"));
         assert!(get("built by").starts_with("scoopix"));
         let plain = version_parts("0.1.0");
@@ -1469,7 +1469,7 @@ mod tests {
         );
         let outside_git = version_parts("0.1.0-20261130T175324.h2447dbc96953+rbang");
         assert!(outside_git.iter().any(|(l, _)| *l == "source hash"));
-        assert!(!outside_git.iter().any(|(l, _)| *l == "commit"));
+        assert!(!outside_git.iter().any(|(l, _)| *l == "commit id"));
     }
 
     #[test]
