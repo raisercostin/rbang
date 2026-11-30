@@ -9,6 +9,7 @@
 - [x] `act07` Local exe next to the script, refreshed on every rebuild #status/closed
 - [x] `act08` Strip debuginfo in rustc self-build to match Cargo release size #status/closed
 - [x] `act09` --version shows the full build version for every way of building #status/closed
+- [x] `act10` UTC version times, mtime for uncommitted edits, builder id after + #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -55,6 +56,10 @@
 ### act09
 - 2026-11-30T19:48:41+02 #actor/actor01 created title="--version shows the full build version for every way of building"
 - 2026-11-30T19:48:42+02 #actor/actor01 closed reason="full_version() reads option_env SCRIPT_VERSION; --dev-autoupdate sets SCRIPT_VERSION for its rustc; scoopix writes it into VERSION; all three builds print the same string"
+
+### act10
+- 2026-11-30T19:54:26+02 #actor/actor01 created title="UTC version times, mtime for uncommitted edits, builder id after +"
+- 2026-11-30T19:54:26+02 #actor/actor01 closed reason="script_version uses %ct in UTC or file mtime when git status reports the script; SCRIPT_VERSION gets +rbang (cargo) or +rustc (dev-autoupdate); matches scoopix +scoopix"
 
 ## Graph
 
