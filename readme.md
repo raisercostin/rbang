@@ -76,6 +76,28 @@ Every build compiles these values in; read them with `option_env!("NAME")`:
 - After `+` comes the builder: `rbang`, `rustc` (`--dev-autoupdate`) or `scoopix`. A tool building through rbang names itself with `RBANG_BUILDER=<name>`. By SemVer rules the `+` part doesn't count when comparing versions, so the same source has the same version whichever tool built it.
 - `rbang --about` prints rbang's own values. A copy-paste `--version`/`--about` block for your scripts is in the Rust scripts practice (`practice-rust-scripts.md`).
 
+## Build rbang yourself
+
+rbang is one std-only file, so `rustc` alone builds it. Rust (rustc and cargo) is the only requirement; cargo is needed later for scripts with `//DEPS`.
+
+```bash
+curl -fsSLo rbang.rs https://raw.githubusercontent.com/raisercostin/rbang/main/rbang.rs
+rustc --edition 2024 -O -C strip=debuginfo rbang.rs -o rbang      # on Windows: -o rbang.exe
+./rbang --version                                                 # rbang 0.1.0 (plain rustc passes no build details)
+./rbang build rbang.rs                                            # optional: rebuild itself with the full version
+./rbang --version                                                 # rbang 0.1.0-20261130T183337.h993cb46c0545+rbang
+```
+
+Then put `rbang` (or `rbang.exe`) in a folder on PATH. A file downloaded with curl isn't in git, so its version is based on the file's time. For commit-based versions, clone instead:
+
+```bash
+git clone https://github.com/raisercostin/rbang && cd rbang
+rustc --edition 2024 -O -C strip=debuginfo rbang.rs -o rbang && ./rbang build rbang.rs
+./rbang --version                                                 # rbang 0.1.0-<time>.<count>.main.g<commit>.h<hash>+rbang
+```
+
+To update later: `./rbang --dev-autoupdate --version` in the clone after `git pull`, or `./rbang build rbang.rs`.
+
 ## Install with scoopix
 
 ```bash
