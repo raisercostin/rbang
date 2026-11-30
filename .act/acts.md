@@ -20,11 +20,11 @@
   - [x] `act14` info tools reports version (script version without +builder) #status/closed
 - [x] `act19` Readme covers export exe, --about, version scheme, SCRIPT_* values, scoopix install #status/closed
 - [x] `act20` Readme: build rbang yourself (curl + rustc, or git clone) #status/closed
-- [ ] `act21` Rust toolchain: friendly missing-Rust message, //RUST version header, rustc/cargo versions in --about #status/open
-  - [ ] `act25` Builds record rustc and cargo versions (SCRIPT_BUILD_RUSTC, SCRIPT_BUILD_CARGO); --about shows them #status/open
-  - [ ] `act24` //RUST <ver>+ requires at least that rustc (checked, rust-version in Cargo.toml); //RUST <ver> pins the toolchain via RUSTUP_TOOLCHAIN #status/open
-  - [ ] `act23` Missing cargo/rustc: say how to install Rust (rustup) instead of 'cannot run cargo' #status/open
-  - [ ] `act22` Readme: say 'needs Rust (rustup)', no cargo talk #status/open
+- [x] `act21` Rust toolchain: friendly missing-Rust message, //RUST version header, rustc/cargo versions in --about #status/closed
+  - [x] `act25` Builds record rustc and cargo versions (SCRIPT_BUILD_RUSTC, SCRIPT_BUILD_CARGO); --about shows them #status/closed
+  - [x] `act24` //RUST <ver>+ requires at least that rustc (checked, rust-version in Cargo.toml); //RUST <ver> pins the toolchain via RUSTUP_TOOLCHAIN #status/closed
+  - [x] `act23` Missing cargo/rustc: say how to install Rust (rustup) instead of 'cannot run cargo' #status/closed
+  - [x] `act22` Readme: say 'needs Rust (rustup)', no cargo talk #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -123,22 +123,27 @@
 
 ### act21
 - 2026-11-30T20:35:32+02 #actor/actor01 created title="Rust toolchain: friendly missing-Rust message, //RUST version header, rustc/cargo versions in --about"
+- 2026-11-30T20:38:30+02 #actor/actor01 closed reason="all four done"
 
 ### act22
 - 2026-11-30T20:35:33+02 #actor/actor01 created title="Readme: say 'needs Rust (rustup)', no cargo talk"
 - 2026-11-30T20:35:33+02 #actor/actor01 moved parent="act21"
+- 2026-11-30T20:38:30+02 #actor/actor01 closed reason="readme: 'It needs Rust (rustup); if Rust is missing, rbang says how to get it.' No cargo talk in the build section"
 
 ### act23
 - 2026-11-30T20:35:33+02 #actor/actor01 created title="Missing cargo/rustc: say how to install Rust (rustup) instead of 'cannot run cargo'"
 - 2026-11-30T20:35:33+02 #actor/actor01 moved parent="act21"
+- 2026-11-30T20:38:30+02 #actor/actor01 closed reason="cargo or rustc missing: 'cargo not found: Rust isn't installed. Install it from https://rustup.rs (it brings rustc and cargo), then rerun.' Verified with Rust removed from PATH"
 
 ### act24
 - 2026-11-30T20:35:33+02 #actor/actor01 created title="//RUST <ver>+ requires at least that rustc (checked, rust-version in Cargo.toml); //RUST <ver> pins the toolchain via RUSTUP_TOOLCHAIN"
 - 2026-11-30T20:35:33+02 #actor/actor01 moved parent="act21"
+- 2026-11-30T20:38:30+02 #actor/actor01 closed reason="//RUST 1.85+ checks rustc (9.0+ refused with update hint, 1.85+ builds) and writes rust-version = \"1.85\"; //RUST 1.96.0 builds via RUSTUP_TOOLCHAIN; part of the build check"
 
 ### act25
 - 2026-11-30T20:35:33+02 #actor/actor01 created title="Builds record rustc and cargo versions (SCRIPT_BUILD_RUSTC, SCRIPT_BUILD_CARGO); --about shows them"
 - 2026-11-30T20:35:33+02 #actor/actor01 moved parent="act21"
+- 2026-11-30T20:38:30+02 #actor/actor01 closed reason="SCRIPT_BUILD_RUSTC/SCRIPT_BUILD_CARGO compiled in; --about shows 'built with rustc 1.96.0 (...)' (plus cargo for cargo builds)"
 
 ## Graph
 
