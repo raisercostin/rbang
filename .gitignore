@@ -2,3 +2,4 @@
 *.exe
 *.pdb
 /rtk/
+*.exe.old

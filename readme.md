@@ -39,7 +39,7 @@ They start at column 0, sit in the leading comment block before any code, take s
 
 ```bash
 rbang [options] <script.rs> [args...]           # = rbang run
-rbang build <script.rs>                         # build only, print binary path
+rbang build <script.rs>                         # build, put script.exe next to the script (-O <path> elsewhere)
 rbang edit <script.rs>                          # cache Cargo project to open in an IDE (edits the real files)
 rbang export cargo -O <dir> <script.rs>         # plain Cargo project, files copied unchanged; builds with cargo alone
 rbang init <script.rs>                          # new script from template
@@ -50,6 +50,8 @@ rbang cache clear
 Options: `--deps a:1,b:2`, `-s/--sources x.rs,y.rs`, `--files f`, `--fresh`, `--verbose`, `--quiet`.
 
 Cache: `$RBANG_HOME`, else `%LOCALAPPDATA%/rbang` on Windows or `~/.cache/rbang`.
+
+The build itself lives in the cache: Cargo's `target/` holds every build artifact (compiled dependencies, incremental data), not just the exe. `rbang build` puts only the finished exe next to the script, like `rustc foo.rs` does. From then on, every `rbang` run or build that rebuilds the script also replaces that exe, so `./script.exe` matches the `.rs` as of the last rbang call. Running `./script.exe` directly doesn't rebuild: run `rbang script.rs` (or `rbang build`) after editing. The local exe is a hardlink on the same drive and a copy across drives. A running exe on Windows is moved to `script.exe.old` first. Delete the local exe to stop rbang from recreating it.
 
 ## Development
 
