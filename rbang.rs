@@ -530,7 +530,7 @@ fn version_parts(full: &str) -> Vec<(&'static str, String)> {
         let iso = iso_utc(&time);
         parts.push((
             "code time",
-            format!("{iso} (commit time, or file time for uncommitted edits)"),
+            format!("{iso} (HEAD commit time, or newest input file time for uncommitted edits)"),
         ));
     }
     if let Some(h) = fields
