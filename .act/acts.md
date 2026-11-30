@@ -8,6 +8,7 @@
   - [x] `act02` Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest #status/closed
 - [x] `act07` Local exe next to the script, refreshed on every rebuild #status/closed
 - [x] `act08` Strip debuginfo in rustc self-build to match Cargo release size #status/closed
+- [x] `act09` --version shows the full build version for every way of building #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -50,6 +51,10 @@
 ### act08
 - 2026-11-30T19:00:06+02 #actor/actor01 created title="Strip debuginfo in rustc self-build to match Cargo release size"
 - 2026-11-30T19:00:07+02 #actor/actor01 closed reason="dev_autoupdate rustc gets -C strip=debuginfo; rbang.exe 4.99 MB -> 1.32 MB; also verified rbang build rbang.rs self-replaces via .old"
+
+### act09
+- 2026-11-30T19:48:41+02 #actor/actor01 created title="--version shows the full build version for every way of building"
+- 2026-11-30T19:48:42+02 #actor/actor01 closed reason="full_version() reads option_env SCRIPT_VERSION; --dev-autoupdate sets SCRIPT_VERSION for its rustc; scoopix writes it into VERSION; all three builds print the same string"
 
 ## Graph
 
