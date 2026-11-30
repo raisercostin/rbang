@@ -55,10 +55,14 @@ Script directives (column 0, before code, space-separated, repeatable):
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
 
 Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Same scheme as
-scoopix: <VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<sha256 of the script,
-12 hex>+rbang, or <VERSION>-<UTC mtime>.h<hash>+rbang outside git. The time is the commit's, or the
-file's mtime when it has uncommitted edits, so a later time means newer code. The part after '+'
-names the builder (rbang, rustc, scoopix). VERSION is the script's `const VERSION: &str = "..."`.
+scoopix: <VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<hash>+rbang, or
+<VERSION>-<UTC mtime>.h<hash>+rbang outside git. The inputs are the script, its //SOURCES and //FILES:
+the hash (sha256, 12 hex) covers all of them (for a single-file script it is the file's sha256, as in
+scoopix), and the time is the HEAD commit's, or the newest input mtime when any input has uncommitted
+edits, so a later time means newer code. Changing any input rebuilds. The part after '+' names the
+builder (rbang, rustc, scoopix). VERSION is the script's `const VERSION: &str = "..."`.
+Also set: SCRIPT_SOURCE, SCRIPT_REPO, SCRIPT_COMMIT_TIME/AUTHOR/SUBJECT/BODY (HEAD), SCRIPT_INPUTS_COMMIT
+(last commit that changed an input), SCRIPT_BUILD_USER/OS/TIME. `rbang --about` shows rbang's own.
 
 Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang. Cargo's target/ stays there;
 only the finished exe from `rbang build` sits next to the script (hardlink, or a copy across drives).
@@ -375,27 +379,95 @@ fn compact_utc(t: std::time::SystemTime) -> String {
     )
 }
 
+/// Everything the build reads, as paths relative to the script folder: the script first, then its
+/// //SOURCES and //FILES with folders expanded, sorted.
+fn input_files(r: &Resolved) -> Vec<String> {
+    fn walk(base: &Path, rel: &str, out: &mut Vec<String>) {
+        let path = base.join(rel);
+        if path.is_dir() {
+            if let Ok(entries) = fs::read_dir(&path) {
+                for e in entries.flatten() {
+                    walk(
+                        base,
+                        &format!(
+                            "{}/{}",
+                            rel.trim_end_matches('/'),
+                            e.file_name().to_string_lossy()
+                        ),
+                        out,
+                    );
+                }
+            }
+        } else {
+            out.push(rel.to_string());
+        }
+    }
+    let base = r.script.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut rest = Vec::new();
+    for rel in r.sources.iter().chain(r.files.iter()) {
+        walk(&base, rel, &mut rest);
+    }
+    rest.sort();
+    rest.dedup();
+    let script = r
+        .script
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    rest.retain(|f| f != &script);
+    std::iter::once(script).chain(rest).collect()
+}
+
+/// sha256 of the inputs: of the script alone when it has no other inputs (the same hash scoopix
+/// computes), else of every input's relative path and content.
+fn inputs_hash(base: &Path, inputs: &[String]) -> String {
+    if inputs.len() == 1 {
+        return sha256_hex(&fs::read(base.join(&inputs[0])).unwrap_or_default());
+    }
+    let mut all = Vec::new();
+    for rel in inputs {
+        all.extend_from_slice(rel.as_bytes());
+        all.push(0);
+        all.extend_from_slice(&fs::read(base.join(rel)).unwrap_or_default());
+        all.push(0);
+    }
+    sha256_hex(&all)
+}
+
+/// Newest modification time among the inputs.
+fn newest_mtime(base: &Path, inputs: &[String]) -> std::time::SystemTime {
+    inputs
+        .iter()
+        .filter_map(|rel| fs::metadata(base.join(rel)).and_then(|m| m.modified()).ok())
+        .max()
+        .unwrap_or(std::time::SystemTime::now())
+}
+
 /// The script's full version, as scoopix would install it:
 /// `<VERSION>-<UTC time>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
-/// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`. The time is the
-/// commit's, or the file's mtime when the script has uncommitted edits, so a later time is newer code.
-fn script_version(script: &Path) -> String {
+/// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`. The hash covers
+/// every input (script, //SOURCES, //FILES). The time is the HEAD commit's, or the newest input mtime
+/// when any input has uncommitted edits, so a later time means newer code.
+fn script_version(r: &Resolved) -> String {
+    let script = r.script.as_path();
     let bytes = fs::read(script).unwrap_or_default();
     let formal = declared_version(&String::from_utf8_lossy(&bytes));
-    let hash = &sha256_hex(&bytes)[..12];
+    let inputs = input_files(r);
     let dir = script
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let full_hash = inputs_hash(dir, &inputs);
+    let hash = &full_hash[..12];
     let info = (|| {
         git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
         let short = git(dir, &["rev-parse", "--short=7", "HEAD"])?;
         let count = git(dir, &["rev-list", "--count", "HEAD"])?;
-        let file = script.file_name()?.to_str()?;
-        let dirty =
-            git(dir, &["status", "--porcelain", "--", file]).map_or(false, |s| !s.is_empty());
+        let mut status = vec!["status", "--porcelain", "--"];
+        status.extend(inputs.iter().map(String::as_str));
+        let dirty = git(dir, &status).map_or(false, |s| !s.is_empty());
         let date = if dirty {
-            compact_utc(fs::metadata(script).and_then(|m| m.modified()).ok()?)
+            compact_utc(newest_mtime(dir, &inputs))
         } else {
             let secs: u64 = git(dir, &["show", "-s", "--format=%ct", "HEAD"])?
                 .parse()
@@ -411,12 +483,10 @@ fn script_version(script: &Path) -> String {
     })();
     match info {
         Some(g) => format!("{formal}-{g}.h{hash}"),
-        None => {
-            let mtime = fs::metadata(script)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::now());
-            format!("{formal}-{}.h{hash}", compact_utc(mtime))
-        }
+        None => format!(
+            "{formal}-{}.h{hash}",
+            compact_utc(newest_mtime(dir, &inputs))
+        ),
     }
 }
 
@@ -526,11 +596,16 @@ fn about(full: &str) -> String {
         }
     }
     if let Some(body) = option_env!("SCRIPT_COMMIT_BODY").filter(|b| !b.trim().is_empty()) {
-        let indent = format!("\n{:18}", "");
+        let indent = format!("\n{:22}", "");
         rows.push((
             "commit body",
             body.trim().lines().collect::<Vec<_>>().join(&indent),
         ));
+    }
+    // HEAD above is the commit in the version; this is the last commit that changed any input
+    // (script, //SOURCES, //FILES).
+    if let Some(last) = option_env!("SCRIPT_INPUTS_COMMIT").filter(|v| !v.is_empty()) {
+        rows.push(("commit last change", last.to_string()));
     }
     rows.extend(built_by);
     for (label, value) in [
@@ -560,7 +635,7 @@ fn about(full: &str) -> String {
     rows.push(("binary", exe));
     rows.push(("cache", plain_path(&cache_root())));
     for (label, value) in rows {
-        out.push_str(&format!("  {label:<15} {value}\n"));
+        out.push_str(&format!("  {label:<19} {value}\n"));
     }
     out
 }
@@ -591,17 +666,15 @@ fn strip_url_credentials(url: &str) -> String {
     }
 }
 
-fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
+fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
+    let script = r.script.as_path();
     let dir = script
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let in_git = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_some();
     let mut vars = vec![
-        (
-            "SCRIPT_VERSION",
-            format!("{}+{builder}", script_version(script)),
-        ),
+        ("SCRIPT_VERSION", format!("{}+{builder}", script_version(r))),
         ("SCRIPT_SOURCE", plain_path(script)),
     ];
     // The origin remote without credentials, else the repository folder.
@@ -613,6 +686,16 @@ fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
         None
     };
     vars.push(("SCRIPT_REPO", repo.unwrap_or_default()));
+    // HEAD is the commit in the version; this is the last commit that changed any input.
+    let last_change = if in_git {
+        let mut log = vec!["log", "-1", "--format=%h %cI %s", "--"];
+        let inputs = input_files(r);
+        log.extend(inputs.iter().map(String::as_str));
+        git(dir, &log)
+    } else {
+        None
+    };
+    vars.push(("SCRIPT_INPUTS_COMMIT", last_change.unwrap_or_default()));
     for (name, format) in COMMIT_VARS {
         let value = if in_git {
             git(dir, &["show", "-s", &format!("--format={format}"), "HEAD"])
@@ -871,10 +954,16 @@ impl RbangApp {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mtime = fs::metadata(&r.script)
-            .and_then(|m| m.modified())
-            .map(compact_utc)
-            .unwrap_or_default();
+        let mtime = input_files(r)
+            .iter()
+            .map(|rel| {
+                fs::metadata(dir.join(rel))
+                    .and_then(|m| m.modified())
+                    .map(compact_utc)
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         let stamp = format!(
             "{:016x}",
             fnv1a(
@@ -901,7 +990,7 @@ impl RbangApp {
         if !flags.is_empty() {
             cmd.env("RUSTFLAGS", &flags);
         }
-        cmd.envs(build_env(&r.script, "rbang"));
+        cmd.envs(build_env(r, "rbang"));
         if !opts.quiet {
             eprintln!("[rbang] Building {}", r.script.display());
         }
@@ -1099,8 +1188,10 @@ fn run() -> Result<i32, String> {
     {
         // The rustc that dev_autoupdate starts inherits this, so a self-build carries the same full
         // version as a `rbang build rbang.rs` or scoopix build. Set before any thread exists.
-        for (name, value) in build_env(Path::new("rbang.rs"), "rustc") {
-            unsafe { env::set_var(name, value) };
+        if let Ok(r) = resolve(Path::new("rbang.rs"), &Options::default()) {
+            for (name, value) in build_env(&r, "rustc") {
+                unsafe { env::set_var(name, value) };
+            }
         }
     }
     if let Some(code) =
@@ -1346,6 +1437,24 @@ mod tests {
             vec!["anyhow:1", "log:0.4", "regex:1", "anyhow:1"]
         );
         assert_eq!(r.files, vec!["data.txt"]);
+        assert_eq!(
+            input_files(&r),
+            vec!["main.rs", "data.txt", "util/a.rs", "util/b.rs"]
+        );
+        let before = inputs_hash(&base, &input_files(&r));
+        fs::write(base.join("data.txt"), "y").unwrap();
+        assert_ne!(
+            inputs_hash(&base, &input_files(&r)),
+            before,
+            "a //FILES change changes the source hash"
+        );
+        fs::write(base.join("data.txt"), "x").unwrap();
+        let single = inputs_hash(&base, &["util/b.rs".to_string()]);
+        assert_eq!(
+            single,
+            sha256_hex(b"//DEPS anyhow:1\n"),
+            "a single input hashes like scoopix"
+        );
         let app = RbangApp {
             cache: base.join("cache"),
         };
