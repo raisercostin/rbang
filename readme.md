@@ -41,17 +41,48 @@ They start at column 0, sit in the leading comment block before any code, take s
 rbang [options] <script.rs> [args...]           # = rbang run
 rbang build <script.rs>                         # build, put script.exe next to the script (-O <path> elsewhere)
 rbang edit <script.rs>                          # cache Cargo project to open in an IDE (edits the real files)
+rbang export exe -O <file> <script.rs>          # build if needed, copy the exe once; later rebuilds leave it alone (installers)
 rbang export cargo -O <dir> <script.rs>         # plain Cargo project, files copied unchanged; builds with cargo alone
 rbang init <script.rs>                          # new script from template
-rbang info tools <script.rs>                    # JSON: deps, sources, files, project, binary
+rbang info tools <script.rs>                    # JSON: version, inputs, deps, sources, files, project, binary
 rbang cache clear
+rbang --version                                 # full version, e.g. 0.1.0-20261130T175959.15.main.g2721d36.hc167ff8f4a9c+rbang
+rbang --about                                   # version parts, commit, builder, build user/OS/time, source, binary
 ```
 
 Options: `--deps a:1,b:2`, `-s/--sources x.rs,y.rs`, `--files f`, `--fresh`, `--verbose`, `--quiet`.
 
+On Windows, MSYS paths such as `/d/work/x.rs` work for scripts and `-O`.
+
 Cache: `$RBANG_HOME`, else `%LOCALAPPDATA%/rbang` on Windows or `~/.cache/rbang`.
 
 The build itself lives in the cache: Cargo's `target/` holds every build artifact (compiled dependencies, incremental data), not just the exe. `rbang build` puts only the finished exe next to the script, like `rustc foo.rs` does. From then on, every `rbang` run or build that rebuilds the script also replaces that exe, so `./script.exe` matches the `.rs` as of the last rbang call. Running `./script.exe` directly doesn't rebuild: run `rbang script.rs` (or `rbang build`) after editing. The local exe is a hardlink on the same drive and a copy across drives. A running exe on Windows is moved to `script.exe.old` first. Delete the local exe to stop rbang from recreating it.
+
+## Versions and --about
+
+Every build compiles these values in; read them with `option_env!("NAME")`:
+
+| Value | Content |
+|---|---|
+| `SCRIPT_VERSION` | `<VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<hash>+<builder>`, or `<VERSION>-<UTC mtime>.h<hash>+<builder>` outside git |
+| `SCRIPT_SOURCE`, `SCRIPT_REPO` | the script's path; the origin remote without credentials, else the repository folder |
+| `SCRIPT_COMMIT_TIME`, `_AUTHOR`, `_SUBJECT`, `_BODY` | the HEAD commit |
+| `SCRIPT_INPUTS_COMMIT` | the last commit that changed an input |
+| `SCRIPT_BUILD_TIME`, `_OS`, `_USER` | when (UTC), on what, by whom (`user@host`) |
+
+- `VERSION` is the script's `const VERSION: &str = "..."`.
+- The inputs are the script, its `//SOURCES` and its `//FILES`. The hash covers all of them; for a single-file script it is the file's sha256, as in scoopix. Changing any input rebuilds.
+- The time is the HEAD commit's, or the newest input modification time when an input has uncommitted edits, so a later time means newer code.
+- After `+` comes the builder: `rbang`, `rustc` (`--dev-autoupdate`) or `scoopix`. A tool building through rbang names itself with `RBANG_BUILDER=<name>`. By SemVer rules the `+` part doesn't count when comparing versions, so the same source has the same version whichever tool built it.
+- `rbang --about` prints rbang's own values. A copy-paste `--version`/`--about` block for your scripts is in the Rust scripts practice (`practice-rust-scripts.md`).
+
+## Install with scoopix
+
+```bash
+scoopix install main/rbang --approve-rustc-build    # rbang itself
+scoopix install ./tool.rs --approve-rustc-build     # a script with //DEPS: scoopix builds it through rbang
+tool --version                                      # ...+scoopix
+```
 
 ## Development
 
@@ -64,4 +95,6 @@ scoopix install ./rbang.rs --approve-rustc-build  # put rbang on PATH
 ## Known limitations
 
 - `default-features = false` can't be expressed in `//DEPS`.
+- No `rbang test` yet: run a script's tests with `cargo test --manifest-path "$(rbang edit script.rs)/Cargo.toml"`.
+- Scripts are local files; jbang-style URLs as the script argument aren't supported.
 - jbang directives that are JVM-specific (`//JAVA`, `//RUNTIME_OPTIONS`, `//JAVAAGENT`, `//CDS`, ...) aren't supported.
