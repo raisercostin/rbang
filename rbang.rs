@@ -505,6 +505,10 @@ fn about(full: &str) -> String {
     let mut out = format!("rbang {full}\n");
     let mut rows = version_parts(full);
     let built_by = rows.pop();
+    let source_hash = rows
+        .iter()
+        .position(|(l, _)| *l == "source hash")
+        .map(|i| rows.remove(i));
     if let Some(repo) = option_env!("SCRIPT_REPO").filter(|r| !r.is_empty()) {
         let at = rows
             .iter()
@@ -544,6 +548,7 @@ fn about(full: &str) -> String {
             rows.push((label, value));
         }
     }
+    rows.extend(source_hash);
     // SCRIPT_SOURCE is the real script; file!() is whatever path the compiler got (scoopix builds a copy).
     let source = option_env!("SCRIPT_SOURCE")
         .filter(|s| !s.is_empty())
