@@ -10,6 +10,7 @@
 - [x] `act08` Strip debuginfo in rustc self-build to match Cargo release size #status/closed
 - [x] `act09` --version shows the full build version for every way of building #status/closed
 - [x] `act10` UTC version times, mtime for uncommitted edits, builder id after + #status/closed
+- [x] `act11` --about with version parts, commit details, builder, build user and OS, paths #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -60,6 +61,10 @@
 ### act10
 - 2026-11-30T19:54:26+02 #actor/actor01 created title="UTC version times, mtime for uncommitted edits, builder id after +"
 - 2026-11-30T19:54:26+02 #actor/actor01 closed reason="script_version uses %ct in UTC or file mtime when git status reports the script; SCRIPT_VERSION gets +rbang (cargo) or +rustc (dev-autoupdate); matches scoopix +scoopix"
+
+### act11
+- 2026-11-30T20:01:08+02 #actor/actor01 created title="--about with version parts, commit details, builder, build user and OS, paths"
+- 2026-11-30T20:01:09+02 #actor/actor01 closed reason="rbang --about (also --version --about): version, code time, commit repo/count/branch/id/time/author/subject/body, built by/at/on/by user, source hash, source, binary, cache; builders pass SCRIPT_* variables; scoopix build shows the same"
 
 ## Graph
 
