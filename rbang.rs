@@ -14,6 +14,12 @@ use std::process::{self, Command};
 
 const VERSION: &str = "0.1.0";
 
+/// Full version shown by --version. rbang and --dev-autoupdate builds pass SCRIPT_VERSION; scoopix
+/// writes the full version into `VERSION` itself, so both print the same string.
+fn full_version() -> &'static str {
+    option_env!("SCRIPT_VERSION").unwrap_or(VERSION)
+}
+
 const USAGE: &str = r#"rbang - jbang for Rust: run Rust scripts with dependencies declared in //DEPS comments
 
 Usage:
@@ -851,6 +857,15 @@ fn parse_options(args: &[String]) -> Result<(Options, Option<PathBuf>, Vec<Strin
 
 fn run() -> Result<i32, String> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
+    if args
+        .iter()
+        .any(|a| a == "--dev-autoupdate" || a == "--last")
+        && env::var_os("SCRIPT_VERSION").is_none()
+    {
+        // The rustc that dev_autoupdate starts inherits this, so a self-build carries the same full
+        // version as a `rbang build rbang.rs` or scoopix build. Set before any thread exists.
+        unsafe { env::set_var("SCRIPT_VERSION", script_version(Path::new("rbang.rs"))) };
+    }
     if let Some(code) =
         dev_autoupdate::handle(&mut args, "rbang.rs", "rbang").map_err(|e| e.to_string())?
     {
@@ -877,7 +892,7 @@ fn run() -> Result<i32, String> {
             return Ok(2);
         }
         Some("--version" | "-V") => {
-            println!("rbang {VERSION}");
+            println!("rbang {}", full_version());
             return Ok(0);
         }
         Some("--help" | "-h") => {
