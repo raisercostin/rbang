@@ -505,6 +505,13 @@ fn about(full: &str) -> String {
     let mut out = format!("rbang {full}\n");
     let mut rows = version_parts(full);
     let built_by = rows.pop();
+    if let Some(repo) = option_env!("SCRIPT_REPO").filter(|r| !r.is_empty()) {
+        let at = rows
+            .iter()
+            .position(|(l, _)| *l == "commits")
+            .unwrap_or(rows.len());
+        rows.insert(at, ("repo", repo.replace('\\', "/")));
+    }
     for (label, value) in [
         ("commit time", option_env!("SCRIPT_COMMIT_TIME")),
         ("author", option_env!("SCRIPT_COMMIT_AUTHOR")),
@@ -563,6 +570,22 @@ const COMMIT_VARS: [(&str, &str); 4] = [
 /// Build-time variables for a script, read with option_env!: SCRIPT_VERSION=<version>+<builder>, and in
 /// git the HEAD commit's time, author, subject and body. A missing value is returned empty, so a builder
 /// clears what it inherited instead of leaking another script's commit.
+/// `https://user:token@host/x.git` -> `https://host/x.git`, so a token never ends up inside a binary.
+fn strip_url_credentials(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if path.is_empty() {
+                format!("{scheme}://{host}")
+            } else {
+                format!("{scheme}://{host}/{path}")
+            }
+        }
+        None => url.to_string(),
+    }
+}
+
 fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
     let dir = script
         .parent()
@@ -576,6 +599,15 @@ fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
         ),
         ("SCRIPT_SOURCE", plain_path(script)),
     ];
+    // The origin remote without credentials, else the repository folder.
+    let repo = if in_git {
+        git(dir, &["config", "--get", "remote.origin.url"])
+            .map(|url| strip_url_credentials(&url))
+            .or_else(|| git(dir, &["rev-parse", "--show-toplevel"]))
+    } else {
+        None
+    };
+    vars.push(("SCRIPT_REPO", repo.unwrap_or_default()));
     for (name, format) in COMMIT_VARS {
         let value = if in_git {
             git(dir, &["show", "-s", &format!("--format={format}"), "HEAD"])
@@ -1394,6 +1426,22 @@ mod tests {
             "deleted outputs are forgotten"
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn repo_urls_lose_credentials() {
+        assert_eq!(
+            strip_url_credentials("https://u:tok@github.com/a/b.git"),
+            "https://github.com/a/b.git"
+        );
+        assert_eq!(
+            strip_url_credentials("https://github.com/a/b.git"),
+            "https://github.com/a/b.git"
+        );
+        assert_eq!(
+            strip_url_credentials("git@github.com:a/b.git"),
+            "git@github.com:a/b.git"
+        );
     }
 
     #[test]
