@@ -537,7 +537,11 @@ fn about(full: &str) -> String {
             rows.push((label, value));
         }
     }
-    rows.push(("source", file!().replace('\\', "/")));
+    // SCRIPT_SOURCE is the real script; file!() is whatever path the compiler got (scoopix builds a copy).
+    let source = option_env!("SCRIPT_SOURCE")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| file!().replace('\\', "/"), str::to_string);
+    rows.push(("source", source));
     let exe = env::current_exe()
         .map(|p| plain_path(&p))
         .unwrap_or_else(|e| format!("unknown ({e})"));
@@ -565,10 +569,13 @@ fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let in_git = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_some();
-    let mut vars = vec![(
-        "SCRIPT_VERSION",
-        format!("{}+{builder}", script_version(script)),
-    )];
+    let mut vars = vec![
+        (
+            "SCRIPT_VERSION",
+            format!("{}+{builder}", script_version(script)),
+        ),
+        ("SCRIPT_SOURCE", plain_path(script)),
+    ];
     for (name, format) in COMMIT_VARS {
         let value = if in_git {
             git(dir, &["show", "-s", &format!("--format={format}"), "HEAD"])
@@ -1084,12 +1091,17 @@ fn run() -> Result<i32, String> {
             eprint!("{USAGE}");
             return Ok(2);
         }
-        Some("--version" | "-V") => {
-            println!("rbang {}", full_version());
-            return Ok(0);
-        }
-        Some("--about") => {
-            print!("{}", about(full_version()));
+        Some("--version" | "-V" | "--about") => {
+            // `--version --about` (either order) shows the details: --about adds to --version.
+            if args
+                .iter()
+                .take_while(|a| a.starts_with('-'))
+                .any(|a| a == "--about")
+            {
+                print!("{}", about(full_version()));
+            } else {
+                println!("rbang {}", full_version());
+            }
             return Ok(0);
         }
         Some("--help" | "-h") => {
