@@ -45,9 +45,10 @@ Script directives (column 0, before code, space-separated, repeatable):
   //DESCRIPTION text                         Shown by info
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
 
-Version: the build sets SCRIPT_VERSION, read it with option_env!("SCRIPT_VERSION"). Same scheme as
-scoopix: <VERSION>-<commit date>.<commit count>.<branch>.g<commit>.h<sha256 of the script, 12 hex>,
-or <VERSION>-<UTC mtime>.h<hash> outside git; VERSION is the script's `const VERSION: &str = "..."`.
+Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Scoopix's scheme
+plus the commit time: <VERSION>-<commit date>T<HHmmss>.<commit count>.<branch>.g<commit>.h<sha256 of
+the script, 12 hex>, or <VERSION>-<UTC mtime>.h<hash> outside git. VERSION is the script's
+`const VERSION: &str = "..."`.
 
 Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang.
 
@@ -276,7 +277,7 @@ fn compact_utc(t: std::time::SystemTime) -> String {
 }
 
 /// The script's full version, as scoopix would install it:
-/// `<VERSION>-<commit date>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
+/// `<VERSION>-<commit date>T<HHmmss>.<commit count>.<branch>.g<commit>.h<sha256[..12]>` in git, else
 /// `<VERSION>-<UTC mtime>.h<sha256[..12]>`. VERSION is the script's `const VERSION`.
 fn script_version(script: &Path) -> String {
     let bytes = fs::read(script).unwrap_or_default();
@@ -287,7 +288,7 @@ fn script_version(script: &Path) -> String {
         git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
         let short = git(dir, &["rev-parse", "--short=7", "HEAD"])?;
         let count = git(dir, &["rev-list", "--count", "HEAD"])?;
-        let date = git(dir, &["show", "-s", "--format=%cd", "--date=format:%Y%m%d", "HEAD"])?;
+        let date = git(dir, &["show", "-s", "--format=%cd", "--date=format:%Y%m%dT%H%M%S", "HEAD"])?;
         let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".into());
         Some(format!("{date}.{count}.{}.g{short}", safe_version_part(&branch)))
     })();
