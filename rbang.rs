@@ -29,10 +29,14 @@ Usage:
   rbang build [options] <script.rs>          Build and put <script>.exe next to the script (-O <path>
                                              elsewhere); later builds and runs keep it up to date
   rbang edit [options] <script.rs>           Create the cache Cargo project (IDE-openable) and print its dir
+  rbang export exe -O <file> [options] <script.rs>
+                                             Build if needed and copy the exe to <file> once; unlike
+                                             `build -O`, later rebuilds don't touch it (for installers)
   rbang export cargo -O <dir> [options] <script.rs>
                                              Write a plain Cargo project: Cargo.toml + the files, unchanged
   rbang init <script.rs>                     Create a new script from a template
-  rbang info tools [options] <script.rs>     Print script info (deps, sources, files, paths) as JSON
+  rbang info tools [options] <script.rs>     Print script info as JSON: deps, sources, files, version
+                                             (without +builder), inputs (script, //SOURCES, //FILES)
   rbang cache clear                          Remove the cache
   rbang --version | --about | --help         --about: version details, builder, commit (time, author,
                                              subject, body), source and binary path
@@ -63,6 +67,9 @@ edits, so a later time means newer code. Changing any input rebuilds. The part a
 builder (rbang, rustc, scoopix). VERSION is the script's `const VERSION: &str = "..."`.
 Also set: SCRIPT_SOURCE, SCRIPT_REPO, SCRIPT_COMMIT_TIME/AUTHOR/SUBJECT/BODY (HEAD), SCRIPT_INPUTS_COMMIT
 (last commit that changed an input), SCRIPT_BUILD_USER/OS/TIME. `rbang --about` shows rbang's own.
+
+RBANG_BUILDER=<name> replaces `rbang` after the '+' in SCRIPT_VERSION, for tools such as scoopix that
+build through rbang. On Windows, MSYS paths such as /d/work/x.rs are accepted for scripts and -O.
 
 Cache: $RBANG_HOME, else %LOCALAPPDATA%/rbang (Windows) or ~/.cache/rbang. Cargo's target/ stays there;
 only the finished exe from `rbang build` sits next to the script (hardlink, or a copy across drives).
@@ -574,7 +581,17 @@ fn version_parts(full: &str) -> Vec<(&'static str, String)> {
 fn about(full: &str) -> String {
     let mut out = format!("rbang {full}\n");
     let mut rows = version_parts(full);
-    let built_by = rows.pop();
+    let mut built_by = rows.pop();
+    // Built through rbang by another tool (RBANG_BUILDER): say so, e.g. "scoopix (cargo build --release, through rbang)".
+    if let (Some((_, value)), Some(tool)) = (
+        built_by.as_mut(),
+        option_env!("SCRIPT_BUILD_TOOL").filter(|t| !t.is_empty()),
+    ) {
+        let name = full.split_once('+').map(|(_, b)| b).unwrap_or_default();
+        if name != "rbang" {
+            *value = format!("{name} ({tool})");
+        }
+    }
     let source_hash = rows
         .iter()
         .position(|(l, _)| *l == "source hash")
@@ -668,6 +685,12 @@ fn strip_url_credentials(url: &str) -> String {
 
 fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
     let script = r.script.as_path();
+    // A tool building through rbang (scoopix) names itself; the tool line keeps that cargo did the work.
+    let tool = (builder == "rbang").then(|| "cargo build --release, through rbang".to_string());
+    let builder = match env::var("RBANG_BUILDER") {
+        Ok(name) if builder == "rbang" && !name.trim().is_empty() => safe_version_part(name.trim()),
+        _ => builder.to_string(),
+    };
     let dir = script
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -676,6 +699,7 @@ fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
     let mut vars = vec![
         ("SCRIPT_VERSION", format!("{}+{builder}", script_version(r))),
         ("SCRIPT_SOURCE", plain_path(script)),
+        ("SCRIPT_BUILD_TOOL", tool.unwrap_or_default()),
     ];
     // The origin remote without credentials, else the repository folder.
     let repo = if in_git {
@@ -968,9 +992,11 @@ impl RbangApp {
             "{:016x}",
             fnv1a(
                 format!(
-                    "{VERSION}\n{manifest}\n{flags}\n{}\n{mtime}\n{}",
+                    "{VERSION}\n{manifest}\n{flags}\n{}\n{mtime}\n{}\n{}",
                     head_key(dir),
-                    r.content
+                    r.content,
+                    // The builder name is compiled in: a different RBANG_BUILDER is a different build.
+                    env::var("RBANG_BUILDER").unwrap_or_default()
                 )
                 .as_bytes()
             )
@@ -1028,8 +1054,10 @@ impl RbangApp {
     fn info(&self, r: &Resolved) -> String {
         let project = self.project_dir(r);
         format!(
-            "{{\n  \"script\": {},\n  \"description\": {},\n  \"dependencies\": {},\n  \"sources\": {},\n  \"files\": {},\n  \"compile_options\": {},\n  \"project\": {},\n  \"binary\": {}\n}}",
+            "{{\n  \"script\": {},\n  \"version\": {},\n  \"inputs\": {},\n  \"description\": {},\n  \"dependencies\": {},\n  \"sources\": {},\n  \"files\": {},\n  \"compile_options\": {},\n  \"project\": {},\n  \"binary\": {}\n}}",
             json_str(&plain_path(&r.script)),
+            json_str(&script_version(r)),
+            json_list(&input_files(r)),
             json_str(&r.directives.description.join(" ")),
             json_list(&r.directives.deps),
             json_list(&r.sources),
@@ -1044,6 +1072,17 @@ impl RbangApp {
             ),
         )
     }
+}
+
+/// `export exe`: a plain copy (never a hardlink into the cache) that rbang does not record, so a
+/// later rebuild never rewrites it. Returns the destination path.
+fn export_exe(binary: &Path, dst: &Path) -> Result<String, String> {
+    if let Some(dir) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    fs::copy(binary, dst)
+        .map_err(|e| format!("copy {} -> {}: {e}", binary.display(), dst.display()))?;
+    Ok(plain_path(dst))
 }
 
 /// Local exes placed by `rbang build`, as `<build stamp>\t<absolute path>` lines in the cache project.
@@ -1147,6 +1186,25 @@ fn dev_flags(args: &mut Vec<String>) -> io::Result<Option<i32>> {
     Ok(code)
 }
 
+/// On Windows, an MSYS path `/d/work/x.rs` (Git Bash with MSYS_NO_PATHCONV=1 passes it unconverted)
+/// becomes `D:/work/x.rs`; a path that exists as written, and every path elsewhere, is kept.
+fn native_path(arg: &str) -> PathBuf {
+    let b = arg.as_bytes();
+    let msys = cfg!(windows)
+        && b.len() >= 2
+        && b[0] == b'/'
+        && b[1].is_ascii_alphabetic()
+        && (b.len() == 2 || b[2] == b'/');
+    if msys && !Path::new(arg).exists() {
+        return PathBuf::from(format!(
+            "{}:/{}",
+            (b[1] as char).to_ascii_uppercase(),
+            arg.get(3..).unwrap_or("")
+        ));
+    }
+    PathBuf::from(arg)
+}
+
 /// Parse options up to the script path; returns (options, script, script args).
 fn parse_options(args: &[String]) -> Result<(Options, Option<PathBuf>, Vec<String>), String> {
     let mut o = Options::default();
@@ -1167,12 +1225,12 @@ fn parse_options(args: &[String]) -> Result<(Options, Option<PathBuf>, Vec<Strin
             "--deps" => o.deps.extend(list(&value()?)),
             "-s" | "--sources" => o.sources.extend(list(&value()?)),
             "--files" => o.files.extend(list(&value()?)),
-            "-O" | "--output" => o.output = Some(PathBuf::from(value()?)),
+            "-O" | "--output" => o.output = Some(native_path(&value()?)),
             "--fresh" => o.fresh = true,
             "--verbose" => o.verbose = true,
             "--quiet" => o.quiet = true,
             s if s.starts_with('-') => return Err(format!("unknown option {s}; see rbang --help")),
-            _ => return Ok((o, Some(PathBuf::from(a)), args[i + 1..].to_vec())),
+            _ => return Ok((o, Some(native_path(a)), args[i + 1..].to_vec())),
         }
         i += 1;
     }
@@ -1258,12 +1316,11 @@ fn run() -> Result<i32, String> {
 
     let (command, rest) = match first {
         Some(c @ ("run" | "build" | "edit")) => (c.to_string(), &args[1..]),
-        Some("export") => {
-            if args.get(1).map(String::as_str) != Some("cargo") {
-                return Err("usage: rbang export cargo -O <dir> <script.rs>".into());
-            }
-            ("export".to_string(), &args[2..])
-        }
+        Some("export") => match args.get(1).map(String::as_str) {
+            Some("cargo") => ("export".to_string(), &args[2..]),
+            Some("exe") => ("export-exe".to_string(), &args[2..]),
+            _ => return Err("usage: rbang export exe|cargo -O <path> <script.rs>".into()),
+        },
         Some("info") => {
             if args.get(1).map(String::as_str) != Some("tools") {
                 return Err("usage: rbang info tools <script.rs>".into());
@@ -1293,6 +1350,12 @@ fn run() -> Result<i32, String> {
         }
         "edit" => {
             println!("{}", app.edit(&r)?.0.display());
+            Ok(0)
+        }
+        "export-exe" => {
+            let dst = opts.output.clone().ok_or("export exe needs -O <file>")?;
+            let binary = app.build(&r, &opts)?;
+            println!("{}", export_exe(&binary, &dst)?);
             Ok(0)
         }
         "export" => {
@@ -1538,6 +1601,38 @@ mod tests {
             read_outputs(&project),
             vec![("s2".to_string(), dst.clone())],
             "deleted outputs are forgotten"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn msys_paths_become_windows_paths() {
+        if cfg!(windows) {
+            assert_eq!(native_path("/d/home/x.rs"), PathBuf::from("D:/home/x.rs"));
+            assert_eq!(
+                native_path("/q/no-such-dir/x.rs"),
+                PathBuf::from("Q:/no-such-dir/x.rs")
+            );
+        }
+        assert_eq!(native_path("rel/x.rs"), PathBuf::from("rel/x.rs"));
+        assert_eq!(
+            native_path("/dev-null-not-a-drive"),
+            PathBuf::from("/dev-null-not-a-drive")
+        );
+    }
+
+    #[test]
+    fn export_exe_copies_without_linking() {
+        let base = env::temp_dir().join(format!("rbang-export-exe-{}", process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("bin"), "v1").unwrap();
+        export_exe(&base.join("bin"), &base.join("apps/1.0/bin/tool.exe")).unwrap();
+        fs::write(base.join("bin"), "v2").unwrap();
+        assert_eq!(
+            fs::read_to_string(base.join("apps/1.0/bin/tool.exe")).unwrap(),
+            "v1",
+            "export is a copy, not a link"
         );
         fs::remove_dir_all(base).unwrap();
     }
