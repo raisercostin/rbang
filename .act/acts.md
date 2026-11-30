@@ -6,6 +6,7 @@
   - [x] `act04` Self-build rbang.rs with dev_autoupdate dev-test dev-autoformat #status/closed
   - [x] `act03` Build script in cached cargo project keyed by content hash and run it #status/closed
   - [x] `act02` Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest #status/closed
+- [x] `act07` Local exe next to the script, refreshed on every rebuild #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -40,6 +41,10 @@
 - 2026-11-28T20:52:51+02 #actor/actor01 created title="Align rbang directives and CLI with jbang reference"
 - 2026-11-28T20:52:51+02 #actor/actor01 moved parent="act01"
 - 2026-11-28T20:52:52+02 #actor/actor01 closed reason="Comment-only //DEPS name:version, //SOURCES (recursive), //FILES, //DESCRIPTION, //COMPILE_OPTIONS; CLI run/build/edit/export cargo/init/info tools/cache clear + --deps/--sources/--files/--fresh/--verbose/--quiet; script used verbatim as [[bin]] path; 10 tests pass; export builds with plain cargo"
+
+### act07
+- 2026-11-30T18:54:04+02 #actor/actor01 created title="Local exe next to the script, refreshed on every rebuild"
+- 2026-11-30T18:54:05+02 #actor/actor01 closed reason="rbang build places <script>.exe (or -O path) as hardlink or cross-drive copy, recorded in the cache project; run/build refresh it after rebuilds; running exe moved to .old; deleted outputs forgotten; unit test + manual same-drive and cross-drive checks"
 
 ## Graph
 
