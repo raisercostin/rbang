@@ -34,7 +34,8 @@ Usage:
   rbang init <script.rs>                     Create a new script from a template
   rbang info tools [options] <script.rs>     Print script info (deps, sources, files, paths) as JSON
   rbang cache clear                          Remove the cache
-  rbang --version | --help
+  rbang --version | --about | --help         --about: version details, builder, commit (time, author,
+                                             subject, body), source and binary path
 
 Options (as in jbang):
   --deps <name:version,...>                  Extra dependencies (repeatable)
@@ -419,6 +420,192 @@ fn script_version(script: &Path) -> String {
     }
 }
 
+/// `20261130T175627` -> `2026-11-30T17:56:27Z`; anything else is returned unchanged.
+fn iso_utc(compact: &str) -> String {
+    if compact.len() != 15 || compact.as_bytes()[8] != b'T' {
+        return compact.to_string();
+    }
+    let c = compact;
+    format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        &c[0..4],
+        &c[4..6],
+        &c[6..8],
+        &c[9..11],
+        &c[11..13],
+        &c[13..15]
+    )
+}
+
+/// Splits `<formal>-<time>.<count>.<branch>.g<commit>.h<hash>+<builder>` (or `<formal>-<time>.h<hash>`)
+/// into labelled parts; unknown shapes keep only what can be read.
+fn version_parts(full: &str) -> Vec<(&'static str, String)> {
+    let (core, builder) = full
+        .split_once('+')
+        .map_or((full, None), |(c, b)| (c, Some(b)));
+    let mut parts = Vec::new();
+    let (formal, rest) = core.split_once('-').unwrap_or((core, ""));
+    parts.push(("version", formal.to_string()));
+    let mut fields: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('.').collect()
+    };
+    if let Some(time) = fields
+        .first()
+        .filter(|t| t.len() == 15 && t.as_bytes()[8] == b'T')
+        .map(|t| t.to_string())
+    {
+        fields.remove(0);
+        let iso = iso_utc(&time);
+        parts.push((
+            "code time",
+            format!("{iso} (commit time, or file time for uncommitted edits)"),
+        ));
+    }
+    if let Some(h) = fields
+        .last()
+        .and_then(|f| f.strip_prefix('h'))
+        .map(str::to_string)
+    {
+        fields.pop();
+        if let Some(g) = fields
+            .last()
+            .and_then(|f| f.strip_prefix('g'))
+            .map(str::to_string)
+        {
+            fields.pop();
+            if fields.len() >= 2 {
+                parts.push(("commits", fields[0].to_string()));
+                parts.push(("branch", fields[1..].join(".")));
+            }
+            parts.push(("commit", g));
+        }
+        parts.push((
+            "source hash",
+            format!("{h} (sha256 of the script, first 12 hex)"),
+        ));
+    }
+    parts.push((
+        "built by",
+        match builder {
+            Some("rbang") => "rbang (cargo build --release)".into(),
+            Some("rustc") => "rustc (rbang --dev-autoupdate)".into(),
+            Some("scoopix") => "scoopix (rustc)".into(),
+            Some(other) => other.to_string(),
+            None => "plain rustc or cargo (no SCRIPT_VERSION)".into(),
+        },
+    ));
+    parts
+}
+
+/// `rbang --about`: the version split into readable parts, the commit it was built from, and where this
+/// binary and its source live.
+fn about(full: &str) -> String {
+    let mut out = format!("rbang {full}\n");
+    let mut rows = version_parts(full);
+    let built_by = rows.pop();
+    for (label, value) in [
+        ("commit time", option_env!("SCRIPT_COMMIT_TIME")),
+        ("author", option_env!("SCRIPT_COMMIT_AUTHOR")),
+        ("subject", option_env!("SCRIPT_COMMIT_SUBJECT")),
+    ] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            rows.push((label, value.to_string()));
+        }
+    }
+    if let Some(body) = option_env!("SCRIPT_COMMIT_BODY").filter(|b| !b.trim().is_empty()) {
+        let indent = format!("\n{:17}", "");
+        rows.push((
+            "body",
+            body.trim().lines().collect::<Vec<_>>().join(&indent),
+        ));
+    }
+    rows.extend(built_by);
+    for (label, value) in [
+        ("built at", option_env!("SCRIPT_BUILD_TIME").map(iso_utc)),
+        (
+            "built on",
+            option_env!("SCRIPT_BUILD_OS").map(str::to_string),
+        ),
+        (
+            "built by user",
+            option_env!("SCRIPT_BUILD_USER").map(str::to_string),
+        ),
+    ] {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            rows.push((label, value));
+        }
+    }
+    rows.push(("source", file!().replace('\\', "/")));
+    let exe = env::current_exe()
+        .map(|p| plain_path(&p))
+        .unwrap_or_else(|e| format!("unknown ({e})"));
+    rows.push(("binary", exe));
+    rows.push(("cache", plain_path(&cache_root())));
+    for (label, value) in rows {
+        out.push_str(&format!("  {label:<14} {value}\n"));
+    }
+    out
+}
+
+const COMMIT_VARS: [(&str, &str); 4] = [
+    ("SCRIPT_COMMIT_TIME", "%cI"),
+    ("SCRIPT_COMMIT_AUTHOR", "%an <%ae>"),
+    ("SCRIPT_COMMIT_SUBJECT", "%s"),
+    ("SCRIPT_COMMIT_BODY", "%b"),
+];
+
+/// Build-time variables for a script, read with option_env!: SCRIPT_VERSION=<version>+<builder>, and in
+/// git the HEAD commit's time, author, subject and body. A missing value is returned empty, so a builder
+/// clears what it inherited instead of leaking another script's commit.
+fn build_env(script: &Path, builder: &str) -> Vec<(&'static str, String)> {
+    let dir = script
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let in_git = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_some();
+    let mut vars = vec![(
+        "SCRIPT_VERSION",
+        format!("{}+{builder}", script_version(script)),
+    )];
+    for (name, format) in COMMIT_VARS {
+        let value = if in_git {
+            git(dir, &["show", "-s", &format!("--format={format}"), "HEAD"])
+        } else {
+            None
+        };
+        vars.push((name, value.unwrap_or_default()));
+    }
+    let var = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| env::var(n).ok())
+            .unwrap_or_default()
+    };
+    let (user, host) = (
+        var(&["USER", "USERNAME"]),
+        var(&["HOSTNAME", "COMPUTERNAME"]),
+    );
+    vars.push((
+        "SCRIPT_BUILD_USER",
+        if host.is_empty() {
+            user
+        } else {
+            format!("{user}@{host}")
+        },
+    ));
+    vars.push((
+        "SCRIPT_BUILD_OS",
+        format!("{} {}", env::consts::OS, env::consts::ARCH),
+    ));
+    vars.push((
+        "SCRIPT_BUILD_TIME",
+        compact_utc(std::time::SystemTime::now()),
+    ));
+    vars
+}
+
 /// FNV-1a 64-bit: stable across runs and Rust versions (std's hasher is not).
 pub fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325u64, |h, b| {
@@ -670,10 +857,7 @@ impl RbangApp {
         if !flags.is_empty() {
             cmd.env("RUSTFLAGS", &flags);
         }
-        cmd.env(
-            "SCRIPT_VERSION",
-            format!("{}+rbang", script_version(&r.script)),
-        );
+        cmd.envs(build_env(&r.script, "rbang"));
         if !opts.quiet {
             eprintln!("[rbang] Building {}", r.script.display());
         }
@@ -871,12 +1055,9 @@ fn run() -> Result<i32, String> {
     {
         // The rustc that dev_autoupdate starts inherits this, so a self-build carries the same full
         // version as a `rbang build rbang.rs` or scoopix build. Set before any thread exists.
-        unsafe {
-            env::set_var(
-                "SCRIPT_VERSION",
-                format!("{}+rustc", script_version(Path::new("rbang.rs"))),
-            )
-        };
+        for (name, value) in build_env(Path::new("rbang.rs"), "rustc") {
+            unsafe { env::set_var(name, value) };
+        }
     }
     if let Some(code) =
         dev_autoupdate::handle(&mut args, "rbang.rs", "rbang").map_err(|e| e.to_string())?
@@ -905,6 +1086,10 @@ fn run() -> Result<i32, String> {
         }
         Some("--version" | "-V") => {
             println!("rbang {}", full_version());
+            return Ok(0);
+        }
+        Some("--about") => {
+            print!("{}", about(full_version()));
             return Ok(0);
         }
         Some("--help" | "-h") => {
@@ -1197,6 +1382,34 @@ mod tests {
             "deleted outputs are forgotten"
         );
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn version_parts_are_labelled() {
+        let parts = version_parts("0.1.0-20261130T175324.10.main.g8e2a38c.h2447dbc96953+scoopix");
+        let get = |k: &str| {
+            parts
+                .iter()
+                .find(|(l, _)| *l == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(get("version"), "0.1.0");
+        assert!(get("code time").starts_with("2026-11-30T17:53:24Z"));
+        assert_eq!(get("commits"), "10");
+        assert_eq!(get("branch"), "main");
+        assert_eq!(get("commit"), "8e2a38c");
+        assert!(get("source hash").starts_with("2447dbc96953"));
+        assert!(get("built by").starts_with("scoopix"));
+        let plain = version_parts("0.1.0");
+        assert_eq!(
+            plain.len(),
+            2,
+            "a bare version has only version and builder"
+        );
+        let outside_git = version_parts("0.1.0-20261130T175324.h2447dbc96953+rbang");
+        assert!(outside_git.iter().any(|(l, _)| *l == "source hash"));
+        assert!(!outside_git.iter().any(|(l, _)| *l == "commit"));
     }
 
     #[test]
