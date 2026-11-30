@@ -7,6 +7,7 @@
   - [x] `act03` Build script in cached cargo project keyed by content hash and run it #status/closed
   - [x] `act02` Parse ---cargo frontmatter and //DEPS lines into a Cargo manifest #status/closed
 - [x] `act07` Local exe next to the script, refreshed on every rebuild #status/closed
+- [x] `act08` Strip debuginfo in rustc self-build to match Cargo release size #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -45,6 +46,10 @@
 ### act07
 - 2026-11-30T18:54:04+02 #actor/actor01 created title="Local exe next to the script, refreshed on every rebuild"
 - 2026-11-30T18:54:05+02 #actor/actor01 closed reason="rbang build places <script>.exe (or -O path) as hardlink or cross-drive copy, recorded in the cache project; run/build refresh it after rebuilds; running exe moved to .old; deleted outputs forgotten; unit test + manual same-drive and cross-drive checks"
+
+### act08
+- 2026-11-30T19:00:06+02 #actor/actor01 created title="Strip debuginfo in rustc self-build to match Cargo release size"
+- 2026-11-30T19:00:07+02 #actor/actor01 closed reason="dev_autoupdate rustc gets -C strip=debuginfo; rbang.exe 4.99 MB -> 1.32 MB; also verified rbang build rbang.rs self-replaces via .old"
 
 ## Graph
 
