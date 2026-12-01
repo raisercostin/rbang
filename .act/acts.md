@@ -26,6 +26,7 @@
   - [x] `act23` Missing cargo/rustc: say how to install Rust (rustup) instead of 'cannot run cargo' #status/closed
   - [x] `act22` Readme: say 'needs Rust (rustup)', no cargo talk #status/closed
 - [x] `act26` Add //ICON directive embedding an SVG or .ico as the Windows exe icon #status/closed
+- [ ] `act27` Write Medium-style articles introducing rbang #status/open
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -149,6 +150,9 @@
 ### act26
 - 2026-12-01T11:15:07+02 #actor/actor01 created title="Add //ICON directive embedding an SVG or .ico as the Windows exe icon"
 - 2026-12-01T11:15:07+02 #actor/actor01 closed reason="inline SVG or file; helper rbang_icon.rs (resvg) built once in the cache renders 16-256 px and embeds RT_ICON/RT_GROUP_ICON 1 via UpdateResourceW; verified with an extracted icon; test icon_directive_is_a_file_or_inline_svg"
+
+### act27
+- 2026-12-01T12:41:35+02 #actor/actor01 created title="Write Medium-style articles introducing rbang"
 
 ## Graph
 
