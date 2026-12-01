@@ -25,6 +25,7 @@
   - [x] `act24` //RUST <ver>+ requires at least that rustc (checked, rust-version in Cargo.toml); //RUST <ver> pins the toolchain via RUSTUP_TOOLCHAIN #status/closed
   - [x] `act23` Missing cargo/rustc: say how to install Rust (rustup) instead of 'cannot run cargo' #status/closed
   - [x] `act22` Readme: say 'needs Rust (rustup)', no cargo talk #status/closed
+- [x] `act26` Add //ICON directive embedding an SVG or .ico as the Windows exe icon #status/closed
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -144,6 +145,10 @@
 - 2026-11-30T20:35:33+02 #actor/actor01 created title="Builds record rustc and cargo versions (SCRIPT_BUILD_RUSTC, SCRIPT_BUILD_CARGO); --about shows them"
 - 2026-11-30T20:35:33+02 #actor/actor01 moved parent="act21"
 - 2026-11-30T20:38:30+02 #actor/actor01 closed reason="SCRIPT_BUILD_RUSTC/SCRIPT_BUILD_CARGO compiled in; --about shows 'built with rustc 1.96.0 (...)' (plus cargo for cargo builds)"
+
+### act26
+- 2026-12-01T11:15:07+02 #actor/actor01 created title="Add //ICON directive embedding an SVG or .ico as the Windows exe icon"
+- 2026-12-01T11:15:07+02 #actor/actor01 closed reason="inline SVG or file; helper rbang_icon.rs (resvg) built once in the cache renders 16-256 px and embeds RT_ICON/RT_GROUP_ICON 1 via UpdateResourceW; verified with an extracted icon; test icon_directive_is_a_file_or_inline_svg"
 
 ## Graph
 
