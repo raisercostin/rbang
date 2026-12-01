@@ -35,6 +35,7 @@ They start at column 0, sit in the leading comment block before any code, take s
 | `//DESCRIPTION text` | Shown by `info tools` |
 | `//COMPILE_OPTIONS ...` | Passed to rustc (`RUSTFLAGS`) |
 | `//RUST 1.85+` | Needs Rust 1.85 or newer: checked before building, and written as `rust-version`. `//RUST 1.85` or `//RUST nightly` builds with exactly that rustup toolchain |
+| `//ICON <svg ...>...</svg>` or `//ICON app.svg` / `app.ico` | Windows exe icon, shown by Explorer, the taskbar and shortcuts. Inline SVG (repeat `//ICON` to continue it) keeps the script a single file; a file next to the script also works, and counts as an input. SVG is rendered at 16-256 px. rbang embeds it after each build through a helper script it builds once (it needs `resvg`; rbang itself stays std-only). The program can load it as icon resource 1 (`LoadImageW(GetModuleHandleW(null), 1, IMAGE_ICON, ...)`) |
 
 ## Commands
 
