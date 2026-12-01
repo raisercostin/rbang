@@ -4,7 +4,7 @@
 //!
 //! Directives follow https://www.jbang.dev/documentation/jbang/latest/script-directives.html:
 //! they start at column 0 with `//NAME`, take space-separated values and may repeat.
-//! Supported: //DEPS, //SOURCES, //FILES, //DESCRIPTION, //COMPILE_OPTIONS, //RUST.
+//! Supported: //DEPS, //SOURCES, //FILES, //DESCRIPTION, //COMPILE_OPTIONS, //RUST, //ICON.
 
 use std::env;
 use std::fs;
@@ -59,6 +59,10 @@ Script directives (column 0, before code, space-separated, repeatable):
   //COMPILE_OPTIONS -C target-cpu=native     Passed to rustc (RUSTFLAGS)
   //RUST 1.85+                               Needs Rust 1.85 or newer (checked before building); //RUST 1.85
                                              or //RUST nightly builds with exactly that rustup toolchain
+  //ICON <svg viewBox="0 0 32 32">...</svg>  Windows exe icon (Explorer, taskbar, shortcuts): inline SVG
+                                             (repeat //ICON to continue it), or a file next to the script:
+  //ICON app.svg | //ICON app.ico            .svg is rendered at 16-256 px, .ico is used as is. Embedded
+                                             after each build; the program loads it as icon resource 1
 
 Version: the build sets SCRIPT_VERSION; read it with option_env!("SCRIPT_VERSION"). Same scheme as
 scoopix: <VERSION>-<UTC YYYYMMDDTHHmmss>.<commit count>.<branch>.g<commit>.h<hash>+rbang, or
@@ -102,6 +106,17 @@ pub struct Directives {
     pub compile_options: Vec<String>,
     /// `//RUST 1.85+` (at least) or `//RUST 1.85` / `//RUST nightly` (exactly that toolchain).
     pub rust: Option<String>,
+    /// `//ICON` lines: one file path (.svg or .ico), or inline SVG split over several lines.
+    pub icon: Vec<String>,
+}
+
+impl Directives {
+    /// The //ICON file relative to the script, when it is not inline SVG.
+    pub fn icon_file(&self) -> Option<String> {
+        let text = self.icon.join("\n");
+        let text = text.trim();
+        (!text.is_empty() && !text.starts_with('<')).then(|| text.to_string())
+    }
 }
 
 /// Read jbang-style directives: `//NAME values` at column 0 in the leading comment block.
@@ -129,6 +144,7 @@ pub fn parse_directives(src: &str) -> Directives {
             "DESCRIPTION" => d.description.push(rest.trim().to_string()),
             "COMPILE_OPTIONS" => d.compile_options.extend(values),
             "RUST" => d.rust = rest.split_whitespace().next().map(str::to_string),
+            "ICON" => d.icon.push(rest.trim().to_string()),
             _ => {}
         }
     }
@@ -866,6 +882,159 @@ fn build_env(r: &Resolved, builder: &str) -> Vec<(&'static str, String)> {
     vars
 }
 
+/// The //ICON helper (see `embed_icon`): renders SVG to 16-256 px icons, or reads an .ico, and writes them
+/// into an exe as RT_ICON + RT_GROUP_ICON resource 1 with UpdateResourceW.
+const ICON_TOOL: &str = r####"//DESCRIPTION rbang helper: embed an //ICON (.svg or .ico) as the icon of a Windows exe
+//DEPS resvg:0.45
+
+use std::fs;
+
+const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+
+/// One icon image: its directory fields and its bytes (a DIB or a PNG).
+struct Image {
+    width: u8,
+    height: u8,
+    colors: u8,
+    planes: u16,
+    bits: u16,
+    data: Vec<u8>,
+}
+
+/// Premultiplied RGBA (tiny-skia) -> a 32-bit bottom-up DIB with an empty AND mask, as icons store it.
+fn dib(rgba: &[u8], n: u32) -> Vec<u8> {
+    let n = n as usize;
+    let mask_row = n.div_ceil(32) * 4;
+    let mut out = Vec::with_capacity(40 + n * n * 4 + mask_row * n);
+    out.extend(40u32.to_le_bytes());
+    out.extend((n as i32).to_le_bytes());
+    out.extend((2 * n as i32).to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(32u16.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(((n * n * 4 + mask_row * n) as u32).to_le_bytes());
+    out.extend([0u8; 16]);
+    for y in (0..n).rev() {
+        for x in 0..n {
+            let i = (y * n + x) * 4;
+            let a = rgba[i + 3] as u32;
+            let c = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a / 2) / a).min(255) as u8 };
+            out.extend([c(rgba[i + 2]), c(rgba[i + 1]), c(rgba[i]), a as u8]);
+        }
+    }
+    out.extend(vec![0u8; mask_row * n]);
+    out
+}
+
+fn render_svg(data: &[u8]) -> Result<Vec<Image>, String> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(data, &usvg::Options::default()).map_err(|e| format!("SVG: {e}"))?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    SIZES
+        .iter()
+        .map(|&n| {
+            let mut pixmap = tiny_skia::Pixmap::new(n, n).ok_or("cannot allocate the icon")?;
+            let scale = n as f32 / w.max(h);
+            let (dx, dy) = ((n as f32 - w * scale) / 2.0, (n as f32 - h * scale) / 2.0);
+            resvg::render(&tree, tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, dx, dy), &mut pixmap.as_mut());
+            let side = if n >= 256 { 0 } else { n as u8 };
+            Ok(Image { width: side, height: side, colors: 0, planes: 1, bits: 32, data: dib(pixmap.data(), n) })
+        })
+        .collect()
+}
+
+fn read_ico(data: &[u8]) -> Result<Vec<Image>, String> {
+    let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    if data.len() < 6 || u16_at(0) != 0 || u16_at(2) != 1 {
+        return Err("not an .ico file".into());
+    }
+    (0..u16_at(4) as usize)
+        .map(|k| {
+            let e = 6 + k * 16;
+            if data.len() < e + 16 {
+                return Err("truncated .ico directory".to_string());
+            }
+            let (size, offset) = (u32_at(e + 8) as usize, u32_at(e + 12) as usize);
+            let bytes = data.get(offset..offset + size).ok_or("truncated .ico image")?;
+            Ok(Image { width: data[e], height: data[e + 1], colors: data[e + 2], planes: u16_at(e + 4), bits: u16_at(e + 6), data: bytes.to_vec() })
+        })
+        .collect()
+}
+
+/// GRPICONDIR: the images of icon group 1, pointing at RT_ICON resources 1..=n.
+fn group(images: &[Image]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(0u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend((images.len() as u16).to_le_bytes());
+    for (k, im) in images.iter().enumerate() {
+        out.extend([im.width, im.height, im.colors, 0]);
+        out.extend(im.planes.to_le_bytes());
+        out.extend(im.bits.to_le_bytes());
+        out.extend((im.data.len() as u32).to_le_bytes());
+        out.extend((k as u16 + 1).to_le_bytes());
+    }
+    out
+}
+
+#[cfg(windows)]
+fn embed(exe: &str, images: &[Image]) -> Result<(), String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn BeginUpdateResourceW(file: *const u16, delete_existing: i32) -> isize;
+        fn UpdateResourceW(update: isize, kind: usize, name: usize, lang: u16, data: *const u8, size: u32) -> i32;
+        fn EndUpdateResourceW(update: isize, discard: i32) -> i32;
+    }
+    const RT_ICON: usize = 3;
+    const RT_GROUP_ICON: usize = 14;
+    let wide: Vec<u16> = exe.encode_utf16().chain([0]).collect();
+    let err = |what: &str| format!("{what} failed for {exe}: {}", std::io::Error::last_os_error());
+    unsafe {
+        let h = BeginUpdateResourceW(wide.as_ptr(), 0);
+        if h == 0 {
+            return Err(err("BeginUpdateResourceW"));
+        }
+        let groupdir = group(images);
+        let mut ok = true;
+        for (k, im) in images.iter().enumerate() {
+            ok &= UpdateResourceW(h, RT_ICON, k + 1, 0, im.data.as_ptr(), im.data.len() as u32) != 0;
+        }
+        ok &= UpdateResourceW(h, RT_GROUP_ICON, 1, 0, groupdir.as_ptr(), groupdir.len() as u32) != 0;
+        if !ok {
+            let e = err("UpdateResourceW");
+            EndUpdateResourceW(h, 1);
+            return Err(e);
+        }
+        if EndUpdateResourceW(h, 0) == 0 {
+            return Err(err("EndUpdateResourceW"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn embed(_exe: &str, _images: &[Image]) -> Result<(), String> {
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [icon, exe] = args.as_slice() else {
+        eprintln!("usage: rbang_icon <icon.svg|icon.ico> <program.exe>");
+        std::process::exit(2);
+    };
+    let result = fs::read(icon)
+        .map_err(|e| format!("read {icon}: {e}"))
+        .and_then(|data| if icon.to_lowercase().ends_with(".ico") { read_ico(&data) } else { render_svg(&data) })
+        .and_then(|images| embed(exe, &images));
+    if let Err(e) = result {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+"####;
+
 /// FNV-1a 64-bit: stable across runs and Rust versions (std's hasher is not).
 pub fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325u64, |h, b| {
@@ -975,6 +1144,11 @@ fn resolve(script: &Path, opts: &Options) -> Result<Resolved, String> {
         sources.push(rel);
     }
     sources.sort();
+    if let Some(icon) = all.icon_file() {
+        if !all.files.contains(&icon) {
+            all.files.push(icon);
+        }
+    }
     let name = package_name(
         script
             .file_stem()
@@ -1176,8 +1350,49 @@ impl RbangApp {
                 project.display()
             ));
         }
+        if !r.directives.icon.is_empty() {
+            match self.embed_icon(r, &project, &binary, opts) {
+                Ok(()) if !opts.quiet && cfg!(windows) => eprintln!("[rbang] Embedded //ICON"),
+                Ok(()) => {}
+                Err(e) => eprintln!("[rbang] warning: //ICON not embedded: {e}"),
+            }
+        }
         fs::write(&stamp_path, stamp).map_err(|e| e.to_string())?;
         Ok(binary)
+    }
+
+    /// Embed the script's //ICON into the freshly built exe (Windows only; exes elsewhere have no icon).
+    /// Rendering SVG needs resvg, so the work is done by ICON_TOOL, a helper script rbang builds once
+    /// like any other script; rbang itself stays std-only.
+    fn embed_icon(&self, r: &Resolved, project: &Path, binary: &Path, opts: &Options) -> Result<(), String> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let source = match r.directives.icon_file() {
+            Some(rel) => r.script.parent().unwrap_or(Path::new(".")).join(rel),
+            None => {
+                let svg = project.join("icon.svg");
+                fs::write(&svg, r.directives.icon.join("\n")).map_err(|e| e.to_string())?;
+                svg
+            }
+        };
+        let tools = self.cache.join("tools");
+        fs::create_dir_all(&tools).map_err(|e| format!("create {}: {e}", tools.display()))?;
+        let tool = tools.join("rbang_icon.rs");
+        if fs::read_to_string(&tool).ok().as_deref() != Some(ICON_TOOL) {
+            fs::write(&tool, ICON_TOOL).map_err(|e| e.to_string())?;
+        }
+        let tool_opts = Options { quiet: opts.quiet, verbose: opts.verbose, ..Default::default() };
+        let exe = self.build_cached(&resolve(&tool, &tool_opts)?, &tool_opts)?;
+        let out = Command::new(&exe)
+            .arg(&source)
+            .arg(binary)
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(())
     }
 
     /// `export cargo`: Cargo.toml next to unchanged copies of the script, its sources and files.
@@ -1609,6 +1824,16 @@ mod tests {
         );
         assert!(dep_to_toml("a:1:x:y").is_err());
         assert!(dep_to_toml("bad name:1").is_err());
+    }
+
+    #[test]
+    fn icon_directive_is_a_file_or_inline_svg() {
+        let file = parse_directives("//ICON app.svg\nfn main(){}");
+        assert_eq!(file.icon_file().as_deref(), Some("app.svg"));
+        let inline = parse_directives("//ICON <svg viewBox=\"0 0 8 8\">\n//ICON <circle r=\"4\"/></svg>\nfn main(){}");
+        assert_eq!(inline.icon.len(), 2);
+        assert_eq!(inline.icon_file(), None);
+        assert!(ICON_TOOL.starts_with("//DESCRIPTION") && ICON_TOOL.contains("//DEPS resvg"));
     }
 
     #[test]
